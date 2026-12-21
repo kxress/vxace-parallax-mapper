@@ -1,7 +1,8 @@
 // Proxy RGSS301.dll for the RPG Maker VX Ace editor. The editor loads it in
 // place of the original, which is renamed to RGSS301_orig.dll. forward.rs
-// passes every export through except RGSSInitialize3, which this file wraps
-// to patch the map view's drawing and add the layer keys and buttons.
+// passes every export through except two this file wraps: RGSSInitialize3,
+// to patch the map view's drawing and add the layer keys and buttons, and
+// RGSSEval, to save the mapper's sprites when the editor saves.
 #![allow(non_snake_case)]
 
 mod fog_image;
@@ -10,12 +11,17 @@ mod forward;
 mod hotkeys;
 mod layer_buttons;
 mod log;
+mod mapper;
 mod overlay;
+mod palette;
 mod patch;
 mod ruby;
+mod sprites;
 mod sys;
+mod tileset;
 
-use core::ffi::c_void;
+use core::ffi::{c_char, c_void, CStr};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use sys::*;
 
@@ -76,6 +82,18 @@ pub unsafe extern "C" fn RGSSInitialize3(_module: HMODULE) -> usize {
     if overlay::install() {
         hotkeys::install();
         layer_buttons::install();
+    }
+    result
+}
+
+/// The editor runs all its Ruby, such as loading and saving the project,
+/// through this.
+#[no_mangle]
+pub unsafe extern "C" fn RGSSEval(code: *const c_char) -> i32 {
+    ruby::init(orig_module());
+    let result = ruby::eval_raw(code);
+    if !code.is_null() {
+        let _ = catch_unwind(AssertUnwindSafe(|| mapper::after_eval(CStr::from_ptr(code).to_bytes())));
     }
     result
 }

@@ -45,7 +45,7 @@ macro_rules! forward {
 
 forward!(
     RGSSAddRTPPath, RGSSAudioFinalize, RGSSAudioInitialize, RGSSClearRTPPath,
-    RGSSErrorMessage, RGSSErrorType, RGSSEval, RGSSFinalize, RGSSGC,
+    RGSSErrorMessage, RGSSErrorType, RGSSFinalize, RGSSGC,
     RGSSGameMain, RGSSGetBool, RGSSGetDouble, RGSSGetInt, RGSSGetPathWithRTP,
     RGSSGetRTPPath, RGSSGetStringACP, RGSSGetStringUTF16, RGSSGetStringUTF8,
     RGSSGetSymbol, RGSSGetTable, RGSSSetString, RGSSSetStringACP,

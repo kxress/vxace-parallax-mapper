@@ -1,0 +1,163 @@
+// Draws tiles from a map's tileset images. Tile IDs are the editor's: B to E
+// are 0 to 1023, A5 is 1536 to 1663, and the autotiles of A1 to A4 start at
+// 2048. Autotiles are not drawn yet.
+
+use crate::fog_image::{FogImage, Pixels};
+use crate::sys::*;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+pub const TILE: usize = 32;
+/// The tileset's images, in the order of RPG::Tileset#tileset_names.
+const SHEETS: usize = 9;
+const A5: usize = 4;
+const B: usize = 5;
+
+/// Tile IDs for one map tile, map layers 0 to 2. 0 is no tile.
+pub type Tile = [u16; 3];
+
+#[derive(Default)]
+pub struct Tileset {
+    names: Vec<String>,
+    sheets: Vec<Option<Pixels>>,
+    /// Images of tile blocks already drawn, by `key`.
+    images: HashMap<Vec<u16>, Arc<FogImage>>,
+}
+
+impl Tileset {
+    /// Uses the images named `names`, loading them when they differ from
+    /// the ones in use.
+    pub fn set_names(&mut self, names: &[String]) {
+        if names == self.names.as_slice() {
+            return;
+        }
+        self.names = names.to_vec();
+        self.images.clear();
+        self.sheets = (0..SHEETS)
+            .map(|i| {
+                let name = names.get(i).filter(|n| !n.is_empty())?;
+                let Some(path) = find(name) else {
+                    crate::log!("tileset image {name:?} is in neither the project nor the RTP");
+                    return None;
+                };
+                Pixels::load(&path).map_err(|e| crate::log!("{}: {e}", path.display())).ok()
+            })
+            .collect();
+        crate::log!("tileset images {names:?}");
+    }
+
+    /// True when `id` is a tile this draws.
+    pub fn draws(&self, id: u16) -> bool {
+        source(id).is_some_and(|(sheet, ..)| self.sheets.get(sheet).is_some_and(|s| s.is_some()))
+    }
+
+    /// The image of a block of `width` by `height` tiles, row by row.
+    pub fn image(&mut self, width: usize, height: usize, tiles: &[Tile]) -> Arc<FogImage> {
+        let key: Vec<u16> = [width as u16, height as u16].into_iter().chain(tiles.iter().flatten().copied()).collect();
+        if let Some(image) = self.images.get(&key) {
+            return image.clone();
+        }
+        let mut pixels = Pixels::new(width * TILE, height * TILE);
+        for (i, tile) in tiles.iter().enumerate().take(width * height) {
+            let (x, y) = ((i % width * TILE) as i64, (i / width * TILE) as i64);
+            for &id in tile {
+                self.draw(&mut pixels, x, y, id);
+            }
+        }
+        let image = Arc::new(FogImage::new(pixels));
+        self.images.insert(key, image.clone());
+        image
+    }
+
+    /// Draws tile `id` with its top left corner at (`x`, `y`).
+    pub fn draw(&self, target: &mut Pixels, x: i64, y: i64, id: u16) {
+        let Some((sheet, sx, sy)) = source(id) else { return };
+        if let Some(Some(sheet)) = self.sheets.get(sheet) {
+            target.draw(x, y, sheet, sx, sy, TILE, TILE);
+        }
+    }
+}
+
+/// The tileset image and the top left corner in it of tile `id`, for the
+/// tiles this draws.
+fn source(id: u16) -> Option<(usize, usize, usize)> {
+    let id = id as usize;
+    match id {
+        // The first tile of B is the empty tile.
+        1..=1023 => {
+            // Each of B to E holds 256 tiles in two columns of 8 by 16.
+            let n = id % 256;
+            Some((B + id / 256, (n % 8 + n / 128 * 8) * TILE, n % 128 / 8 * TILE))
+        }
+        1536..=1663 => {
+            let n = id - 1536;
+            Some((A5, n % 8 * TILE, n / 8 * TILE))
+        }
+        _ => None,
+    }
+}
+
+/// Graphics/Tilesets/<name>.png in the project, or else in the RTP.
+fn find(name: &str) -> Option<PathBuf> {
+    let file = Path::new("Graphics/Tilesets").join(format!("{name}.png"));
+    if file.exists() {
+        return Some(file);
+    }
+    let file = rtp_dir()?.join(file);
+    file.exists().then_some(file)
+}
+
+/// The folder of the RTP the project's Game.ini names, from the registry
+/// key RGSS3 games read.
+fn rtp_dir() -> Option<PathBuf> {
+    let ini = std::fs::read_to_string("Game.ini").unwrap_or_default();
+    let name = ini
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("RTP=").map(|v| v.trim().to_string()))
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "RPGVXAce".into());
+    let mut buf = [0u16; 1024];
+    let mut size = (buf.len() * 2) as u32;
+    let found = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            wide(r"SOFTWARE\Enterbrain\RGSS3\RTP").as_ptr(),
+            wide(&name).as_ptr(),
+            RRF_RT_REG_SZ,
+            core::ptr::null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    (found == 0).then(|| PathBuf::from(from_wide(&buf)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn b_to_e_tiles_fill_the_left_half_then_the_right() {
+        assert_eq!(source(0), None);
+        assert_eq!(source(1), Some((B, 32, 0)));
+        assert_eq!(source(9), Some((B, 32, 32)));
+        assert_eq!(source(127), Some((B, 7 * 32, 15 * 32)));
+        assert_eq!(source(128), Some((B, 8 * 32, 0)));
+        assert_eq!(source(256), Some((B + 1, 0, 0)));
+        assert_eq!(source(824), Some((B + 3, 0, 7 * 32)));
+    }
+
+    #[test]
+    fn a5_tiles_are_eight_per_row() {
+        assert_eq!(source(1536), Some((A5, 0, 0)));
+        assert_eq!(source(1537), Some((A5, 32, 0)));
+        assert_eq!(source(1663), Some((A5, 7 * 32, 15 * 32)));
+    }
+
+    #[test]
+    fn autotiles_are_not_drawn_yet() {
+        assert_eq!(source(2048), None);
+        assert_eq!(source(2859), None);
+    }
+}

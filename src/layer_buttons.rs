@@ -1,8 +1,9 @@
-// Two buttons on the editor's toolbar, right after its last button. The
+// Four buttons on the editor's toolbar, right after its last button. The
 // first shows or hides the layers below the player, like F2, the second
-// those above it, like F3. They are a window of this DLL placed on the
-// toolbar: the toolbar's own buttons are saved to the registry, which the
-// Steam editor shares, so none are added there.
+// those above it, like F3. The other two turn on the mapper's mode for the
+// layer below or above the player. They are a window of this DLL placed on
+// the toolbar: the toolbar's own buttons are saved to the registry, which
+// the Steam editor shares, so none are added there.
 
 use crate::overlay;
 use crate::sys::*;
@@ -13,13 +14,19 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering::Relaxed};
 const TOOLBAR_ID: i32 = 59392;
 const TOOLBAR_CLASS: &str = "BCGPToolBar:";
 const CLASS_NAME: &str = "VxAceParallaxMapperButtons";
-const TIPS: [&str; 2] = ["Layers below the player (F2)", "Layers above the player (F3)"];
+const BUTTONS: i32 = 4;
+const TIPS: [&str; BUTTONS as usize] = [
+    "Layers below the player (F2)",
+    "Layers above the player (F3)",
+    "Place tiles below the player (Shift: grid, Ctrl: move)",
+    "Place tiles above the player (Shift: grid, Ctrl: move)",
+];
 
 // The layout copies the toolbar's, in its client area: the buttons start
 // where its last button, Playtest, ends (see overlay::Build); a separator is
 // 2 pixels wide with 3 on each side; buttons are 26 by 24 pixels, side by
 // side, with the icon 5 pixels in from the button's left and 4 below the
-// toolbar's top.
+// toolbar's top. A second separator comes before the place buttons.
 const SEPARATOR_X: i32 = 3;
 const FIRST_BUTTON: i32 = 8;
 const BUTTON_W: i32 = 26;
@@ -27,7 +34,7 @@ const BUTTON_H: i32 = 24;
 const BUTTON_TOP: i32 = 0;
 const ICON_LEFT: i32 = 5;
 const ICON_TOP: i32 = 4;
-const WIDTH: i32 = FIRST_BUTTON + 2 * BUTTON_W;
+const WIDTH: i32 = 2 * FIRST_BUTTON + BUTTONS * BUTTON_W;
 
 // Colors copied from the toolbar, as 0xRRGGBB.
 /// The background, from the top row of the toolbar's client area down.
@@ -67,6 +74,11 @@ const UPPER_LAYER_TOP: i32 = 2;
 const LOWER_LAYER_TOP: i32 = 7;
 const LIT: [u32; 3] = [0x1f4e8c, 0x4a8fdc, 0x7eb6f0];
 const DIM: [u32; 3] = [0x808ca0, 0xe2e8f2, 0xf4f7fc];
+/// A place button's layer is orange, and a plus at its bottom right says
+/// that clicks add to it.
+const PLACE: [u32; 3] = [0x8c4a1f, 0xe8873a, 0xf6b26b];
+const PLUS_CENTER: (i32, i32) = (14, 13);
+const PLUS_ARM: i32 = 2;
 
 static WINDOW: AtomicUsize = AtomicUsize::new(0);
 static GAVE_UP: AtomicBool = AtomicBool::new(false);
@@ -198,14 +210,14 @@ unsafe fn add_tips(window: HWND) {
 }
 
 fn button_rect(button: i32) -> RECT {
-    let left = FIRST_BUTTON + button * BUTTON_W;
+    let left = FIRST_BUTTON + button * BUTTON_W + if button >= 2 { FIRST_BUTTON } else { 0 };
     RECT { left, top: BUTTON_TOP, right: left + BUTTON_W, bottom: BUTTON_TOP + BUTTON_H }
 }
 
 /// The button at the mouse position in `lparam`, or -1.
 fn button_at(lparam: isize) -> i32 {
     let (x, y) = (lparam as i16 as i32, (lparam >> 16) as i16 as i32);
-    (0..2)
+    (0..BUTTONS)
         .find(|&i| {
             let r = button_rect(i);
             (r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y)
@@ -269,6 +281,14 @@ unsafe fn handle(hwnd: HWND, msg: u32, lparam: isize) -> Option<isize> {
 }
 
 fn toggle(button: i32) {
+    if button >= 2 {
+        let layer = button as usize - 2;
+        let mode = if crate::mapper::mode() == Some(layer) { None } else { Some(layer) };
+        crate::log!("buttons: mapper mode {mode:?}");
+        crate::mapper::set_mode(mode);
+        redraw();
+        return;
+    }
     let (lower, upper) = overlay::shown();
     let (lower, upper) = if button == 0 { (!lower, upper) } else { (lower, !upper) };
     crate::log!("buttons: layers below the player {lower}, above it {upper}");
@@ -281,7 +301,9 @@ unsafe fn paint(hwnd: HWND) {
     let mut client = RECT::default();
     GetClientRect(hwnd, &mut client);
     let (lower, upper) = overlay::shown();
-    let canvas = render(client.right, client.bottom, [lower, upper], HOVER.load(Relaxed), PRESSED.load(Relaxed));
+    let mode = crate::mapper::mode();
+    let checked = [lower, upper, mode == Some(0), mode == Some(1)];
+    let canvas = render(client.right, client.bottom, checked, HOVER.load(Relaxed), PRESSED.load(Relaxed));
     let header = BITMAPINFOHEADER {
         bi_size: core::mem::size_of::<BITMAPINFOHEADER>() as u32,
         bi_width: canvas.width,
@@ -316,7 +338,7 @@ impl Canvas {
     }
 }
 
-fn render(width: i32, height: i32, shown: [bool; 2], hover: i32, pressed: i32) -> Canvas {
+fn render(width: i32, height: i32, checked: [bool; BUTTONS as usize], hover: i32, pressed: i32) -> Canvas {
     let (width, height) = (width.max(1), height.max(1));
     let mut canvas = Canvas { width, height, pixels: vec![0; (width * height) as usize] };
     for y in 0..height {
@@ -325,20 +347,27 @@ fn render(width: i32, height: i32, shown: [bool; 2], hover: i32, pressed: i32) -
             canvas.put(x, y, color);
         }
     }
-    for y in SEPARATOR_ROWS {
-        canvas.put(SEPARATOR_X, y, SEPARATOR[0]);
-        canvas.put(SEPARATOR_X + 1, y, SEPARATOR[1]);
+    for separator in [SEPARATOR_X, FIRST_BUTTON + 2 * BUTTON_W + SEPARATOR_X] {
+        for y in SEPARATOR_ROWS {
+            canvas.put(separator, y, SEPARATOR[0]);
+            canvas.put(separator + 1, y, SEPARATOR[1]);
+        }
     }
-    for button in 0..2 {
+    for button in 0..BUTTONS {
         let left = button_rect(button).left;
-        if shown[button as usize] || pressed == button {
+        if checked[button as usize] || pressed == button {
             frame(&mut canvas, left, 0);
         } else if hover == button {
             frame(&mut canvas, left, HOVER_WHITE);
         }
-        let (lower, upper) = if button == 0 { (LIT, DIM) } else { (DIM, LIT) };
+        let place = button >= 2;
+        let colors = if place { PLACE } else { LIT };
+        let (lower, upper) = if button % 2 == 0 { (colors, DIM) } else { (DIM, colors) };
         layer(&mut canvas, left + ICON_LEFT, ICON_TOP + LOWER_LAYER_TOP, lower);
         layer(&mut canvas, left + ICON_LEFT, ICON_TOP + UPPER_LAYER_TOP, upper);
+        if place {
+            plus(&mut canvas, left + ICON_LEFT + PLUS_CENTER.0, ICON_TOP + PLUS_CENTER.1);
+        }
     }
     canvas
 }
@@ -370,6 +399,21 @@ fn mix_white(color: u32, white: u32) -> u32 {
         (c + (0xff - c) * white / 100) << shift
     };
     channel(16) | channel(8) | channel(0)
+}
+
+/// Draws a plus centered at (`x`, `y`), dark with a white edge so that it
+/// shows on either layer.
+fn plus(canvas: &mut Canvas, x: i32, y: i32) {
+    for d in -PLUS_ARM - 1..=PLUS_ARM + 1 {
+        for side in [-1, 1] {
+            canvas.put(x + d, y + side, 0xffffff);
+            canvas.put(x + side, y + d, 0xffffff);
+        }
+    }
+    for d in -PLUS_ARM..=PLUS_ARM {
+        canvas.put(x + d, y, PLACE[0]);
+        canvas.put(x, y + d, PLACE[0]);
+    }
 }
 
 /// Draws one layer of the icon with its top row at `top`.

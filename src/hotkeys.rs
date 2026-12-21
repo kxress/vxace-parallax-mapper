@@ -1,6 +1,7 @@
 // F2 shows or hides the layers below the player, F3 those above it, F4 all
 // layers. The hook takes these keys in the editor's main window before the
 // editor sees them. Dialogs, such as the script editor, keep their own F3.
+// The mapper gets the keys first, for its mode.
 
 use crate::overlay;
 use crate::sys::*;
@@ -21,6 +22,10 @@ unsafe extern "system" fn on_message(code: i32, wparam: usize, lparam: isize) ->
 }
 
 unsafe fn on_key(msg: &mut MSG) {
+    if (msg.message == WM_KEYDOWN || msg.message == WM_KEYUP) && crate::mapper::on_key(msg) {
+        msg.message = WM_NULL;
+        return;
+    }
     // Bit 30 of lParam is set for auto-repeat.
     if msg.message != WM_KEYDOWN || msg.lparam & (1 << 30) != 0 || overlay::in_dialog(msg.hwnd) {
         return;

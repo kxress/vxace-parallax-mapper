@@ -1,4 +1,5 @@
-// Draws the open map's fog layers on the editor's map view.
+// Draws the open map's fog layers and the mapper's sprites on the editor's
+// map view.
 //
 // The map view's OnDraw paints one tile row at a time into a 32-bit DIB
 // section, the row strip, and then blits the strip to the window. For each
@@ -33,6 +34,8 @@ const PLAYER_DEPTH: i32 = 100;
 /// How often the map note is read again, in milliseconds. The note can
 /// change in the map properties dialog.
 const NOTE_INTERVAL: u32 = 500;
+/// The selection's outline width in screen pixels.
+const OUTLINE: i32 = 2;
 
 /// An editor build on Steam. Its default branch has Workshop support; its
 /// "original" branch has the editor from before that. Both have the same map
@@ -47,11 +50,14 @@ pub struct Build {
     /// Where the toolbar's last button, Playtest, ends, in toolbar client
     /// pixels. The Workshop build has one more button before it.
     pub toolbar_end: i32,
+    /// The tile palette view's vtable, at the address it has when the exe
+    /// loads at 0x400000. Its data moved by another amount than its code.
+    pub palette_vtable: usize,
 }
 
 const BUILDS: [Build; 2] = [
-    Build { name: "Steam, with Workshop", code_shift: 0, on_draw_handler: 0x892c2f, toolbar_end: 759 },
-    Build { name: "Steam, original branch", code_shift: 0x29820, on_draw_handler: 0x85c3bf, toolbar_end: 733 },
+    Build { name: "Steam, with Workshop", code_shift: 0, on_draw_handler: 0x892c2f, toolbar_end: 759, palette_vtable: 0x9010fc },
+    Build { name: "Steam, original branch", code_shift: 0x29820, on_draw_handler: 0x85c3bf, toolbar_end: 733, palette_vtable: 0x8c5e8c },
 ];
 
 /// The index in BUILDS of the running editor's build, once install finds it.
@@ -88,7 +94,7 @@ const TILE_SIZE_READ_CODE: &[u8] = &[0x8b, 0x85, 0x44, 0xfe, 0xff, 0xff, 0x8b, 0
 /// CWnd::m_hWnd.
 const VIEW_HWND: usize = 0x20;
 /// Tile size in screen pixels: 32, 16, 8 or 4.
-const VIEW_TILE_SIZE: usize = 0xaf78;
+pub const VIEW_TILE_SIZE: usize = 0xaf78;
 const VIEW_STRIP: usize = 0x3058;
 const STRIP_BITMAP: usize = 0x2c;
 const STRIP_ORIGIN_X: usize = 0x38;
@@ -121,15 +127,38 @@ struct State {
     note: String,
     /// Map width and height in tiles.
     map_size: (i32, i32),
+    /// The images of the map's tileset, in RPG::Tileset#tileset_names order.
+    tileset: Vec<String>,
     read_at: Option<u32>,
     layers: Vec<Layer>,
     images: HashMap<PathBuf, Loaded>,
 }
 
+/// An image drawn over the map's tiles, with its top left corner at
+/// (`x`, `y`) in map pixels. Items draw in order of depth, like the fogs
+/// they are or become in game.
+pub struct Item {
+    pub x: i32,
+    pub y: i32,
+    pub opacity: u8,
+    pub blend: i32,
+    pub depth: i32,
+    pub image: Arc<FogImage>,
+}
+
+/// A rectangle in map pixels, outlined over every item.
+pub struct Outline {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
 /// What the map view's current paint draws on each tile.
 struct Paint {
     map_size: (i32, i32),
-    layers: Vec<(u8, i32, Arc<FogImage>)>,
+    items: Vec<Item>,
+    outlines: Vec<Outline>,
 }
 
 thread_local! {
@@ -221,21 +250,27 @@ unsafe fn prepare(view: *mut u8) -> Option<Paint> {
         return None;
     }
     LAST_VIEW.store(hwnd as usize, Relaxed);
-    let (lower, upper) = (SHOW_LOWER.load(Relaxed), SHOW_UPPER.load(Relaxed));
-    if !SHOW_ALL.load(Relaxed) || !(lower || upper) {
+    crate::mapper::attach(view, hwnd);
+    let (lower, upper) = shown();
+    if !(lower || upper) {
         return None;
     }
     STATE.with(|state| {
         let mut state = state.try_borrow_mut().ok()?;
         state.refresh();
-        let layers: Vec<_> = state
+        let mut items: Vec<Item> = state
             .layers
             .iter()
             .filter(|l| if l.fog.depth > PLAYER_DEPTH { upper } else { lower })
             .filter(|l| l.fog.opacity > 0)
-            .map(|l| (l.fog.opacity.min(255) as u8, l.fog.blend, l.image.clone()))
+            .map(|l| Item { x: 0, y: 0, opacity: l.fog.opacity.min(255) as u8, blend: l.fog.blend, depth: l.fog.depth, image: l.image.clone() })
             .collect();
-        (!layers.is_empty()).then_some(Paint { map_size: state.map_size, layers })
+        let (sprites, outlines) = crate::mapper::items(state.map_id, &state.tileset, [lower, upper]);
+        items.extend(sprites);
+        // A stable sort: the mapper's layers come after fogs as deep, as
+        // their fogs have the highest ids.
+        items.sort_by_key(|i| i.depth);
+        (!items.is_empty() || !outlines.is_empty()).then_some(Paint { map_size: state.map_size, items, outlines })
     })
 }
 
@@ -275,8 +310,8 @@ extern "C" fn draw_upper_layer(view: *mut u8, layer: usize, x: i32, y: i32) -> u
 }
 
 impl Paint {
-    /// Blends the layers over tile (x, y), which the editor just drew in
-    /// the row strip.
+    /// Blends the items over tile (x, y), which the editor just drew in the
+    /// row strip, and draws the outlines.
     unsafe fn draw_tile(&self, view: *mut u8, x: i32, y: i32) {
         let tile = *(view.add(VIEW_TILE_SIZE) as *const i32);
         let zoom = match tile {
@@ -306,22 +341,41 @@ impl Paint {
         let bottom_up = dib.bmih.bi_height > 0;
         // The tile's top left corner in map pixels at this zoom.
         let (left, top) = (x * tile, y * tile);
+        // The strip's pixels from map pixel (map_x, map_y) on, at this zoom.
+        let at = |map_x: i32, map_y: i32| {
+            let row = origin_y + map_y - top;
+            let line = (if bottom_up { height - 1 - row } else { row }) as usize;
+            ((dib.bm.bm_bits as *mut u8).add(line * stride) as *mut u32).add((origin_x + map_x - left) as usize)
+        };
+        let (right, bottom) = ((left + tile).min(self.map_size.0 * tile), (top + tile).min(self.map_size.1 * tile));
+        let scale = 1 << zoom;
         GdiFlush();
-        for (opacity, blend_type, image) in &self.layers {
-            let pixels = image.at_zoom(zoom);
-            let x1 = (left + tile).min(self.map_size.0 * tile).min(pixels.width as i32);
-            let y1 = (top + tile).min(self.map_size.1 * tile).min(pixels.height as i32);
-            let (x0, y0) = (left.max(0), top.max(0));
+        for item in &self.items {
+            let pixels = item.image.at_zoom(zoom);
+            let (ix, iy) = (item.x.div_euclid(scale), item.y.div_euclid(scale));
+            let (x0, y0) = (left.max(ix), top.max(iy));
+            let (x1, y1) = (right.min(ix + pixels.width as i32), bottom.min(iy + pixels.height as i32));
             if x0 >= x1 {
                 continue;
             }
             for map_y in y0..y1 {
-                let row = origin_y + map_y - top;
-                let line = (if bottom_up { height - 1 - row } else { row }) as usize;
-                let src = &pixels.data[map_y as usize * pixels.width..][x0 as usize..x1 as usize];
-                let dst = (dib.bm.bm_bits as *mut u8).add(line * stride) as *mut u32;
-                let dst = core::slice::from_raw_parts_mut(dst.add((origin_x + x0 - left) as usize), src.len());
-                blend(dst, src, *opacity, *blend_type);
+                let src = &pixels.data[(map_y - iy) as usize * pixels.width..][(x0 - ix) as usize..(x1 - ix) as usize];
+                let dst = core::slice::from_raw_parts_mut(at(x0, map_y), src.len());
+                blend(dst, src, item.opacity, item.blend);
+            }
+        }
+        for o in &self.outlines {
+            let (ox0, oy0) = (o.x.div_euclid(scale), o.y.div_euclid(scale));
+            let (ox1, oy1) = ((o.x + o.width).div_euclid(scale), (o.y + o.height).div_euclid(scale));
+            for map_y in top.max(oy0)..bottom.min(oy1) {
+                for map_x in left.max(ox0)..right.min(ox1) {
+                    let edge = map_x < ox0 + OUTLINE || map_x >= ox1 - OUTLINE || map_y < oy0 + OUTLINE || map_y >= oy1 - OUTLINE;
+                    if edge {
+                        // Dashes of black and white show on any image.
+                        let white = (map_x + map_y).div_euclid(4) % 2 == 0;
+                        *at(map_x, map_y) = if white { 0xffff_ffff } else { 0xff00_0000 };
+                    }
+                }
             }
         }
     }
@@ -342,12 +396,20 @@ impl State {
         let note = crate::ruby::get_string(&format!("{}.to_s", map("note"))).unwrap_or_default();
         let width = crate::ruby::get_int(&format!("{}.to_i", map("width"))).unwrap_or(0);
         let height = crate::ruby::get_int(&format!("{}.to_i", map("height"))).unwrap_or(0);
+        let tileset = crate::ruby::get_string(&format!("($data_tilesets[$data_maps[{map_id}].tileset_id].tileset_names.join('|') rescue '')"));
+        self.tileset = tileset.unwrap_or_default().split('|').map(String::from).collect();
         let changed = map_id != self.map_id || note != self.note;
         self.map_id = map_id;
         self.note = note;
         self.map_size = (width, height);
         let mut layers = Vec::new();
+        // The mapper draws its own layers from its sprites, which can be
+        // newer than their images.
+        let generated: Vec<String> = (0..crate::mapper::LAYERS.len()).map(|l| crate::mapper::fog_name(map_id, l)).collect();
         for fog in fog_note::parse(&self.note) {
+            if generated.contains(&fog.name) {
+                continue;
+            }
             // In game such a fog scrolls at its own speed, so no fixed place
             // in the editor matches where the player sees it. Drawn anyway,
             // it would lead to tiles placed in the wrong spot.

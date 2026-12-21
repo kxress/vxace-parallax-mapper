@@ -1,5 +1,7 @@
-// A fog image from Graphics/Fogs, with one copy per map view zoom.
+// An image the map view draws, such as a fog from Graphics/Fogs or a
+// sprite of tiles, with one copy per map view zoom.
 
+use std::path::Path;
 use std::sync::OnceLock;
 
 /// Pixels as premultiplied BGRA, packed as 0xAARRGGBB to match a 32-bit DIB.
@@ -15,7 +17,29 @@ pub struct FogImage {
 }
 
 impl FogImage {
-    pub fn load(path: &std::path::Path) -> Result<FogImage, String> {
+    pub fn load(path: &Path) -> Result<FogImage, String> {
+        Ok(FogImage::new(Pixels::load(path)?))
+    }
+
+    pub fn new(pixels: Pixels) -> FogImage {
+        let image = FogImage { zooms: Default::default() };
+        let _ = image.zooms[0].set(pixels);
+        image
+    }
+
+    /// The image scaled by 1 / 2^zoom, averaging each square of pixels.
+    pub fn at_zoom(&self, zoom: usize) -> &Pixels {
+        self.zooms[zoom].get_or_init(|| shrink(self.zooms[0].get().unwrap(), 1 << zoom))
+    }
+}
+
+impl Pixels {
+    /// A transparent image.
+    pub fn new(width: usize, height: usize) -> Pixels {
+        Pixels { width, height, data: vec![0; width * height] }
+    }
+
+    pub fn load(path: &Path) -> Result<Pixels, String> {
         let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
         let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
         decoder.set_transformations(png::Transformations::normalize_to_color8());
@@ -36,15 +60,70 @@ impl FogImage {
                 pack(mul(r, a), mul(g, a), mul(b, a), a)
             })
             .collect();
-        let image = FogImage { zooms: Default::default() };
-        let _ = image.zooms[0].set(Pixels { width, height, data });
-        Ok(image)
+        Ok(Pixels { width, height, data })
     }
 
-    /// The image scaled by 1 / 2^zoom, averaging each square of pixels.
-    pub fn at_zoom(&self, zoom: usize) -> &Pixels {
-        self.zooms[zoom].get_or_init(|| shrink(self.zooms[0].get().unwrap(), 1 << zoom))
+    /// Writes the image as an RGBA PNG.
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
+        let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), self.width as u32, self.height as u32);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+        let mut rgba = Vec::with_capacity(self.data.len() * 4);
+        for &p in &self.data {
+            let a = (p >> 24) as u8;
+            let channel = |shift: u32| {
+                let c = (p >> shift) as u8 as u32;
+                if a == 0 {
+                    0
+                } else {
+                    ((c * 255 + a as u32 / 2) / a as u32).min(255) as u8
+                }
+            };
+            rgba.extend([channel(16), channel(8), channel(0), a]);
+        }
+        writer.write_image_data(&rgba).map_err(|e| e.to_string())?;
+        writer.finish().map_err(|e| e.to_string())
     }
+
+    /// Draws the `width` by `height` pixels of `src` at (`src_x`, `src_y`)
+    /// over this image at (`x`, `y`), clipped to both images.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(&mut self, x: i64, y: i64, src: &Pixels, src_x: usize, src_y: usize, width: usize, height: usize) {
+        for row in 0..height as i64 {
+            let (dy, sy) = (y + row, src_y as i64 + row);
+            if dy < 0 || dy >= self.height as i64 || sy >= src.height as i64 {
+                continue;
+            }
+            for col in 0..width as i64 {
+                let (dx, sx) = (x + col, src_x as i64 + col);
+                if dx < 0 || dx >= self.width as i64 || sx >= src.width as i64 {
+                    continue;
+                }
+                let s = src.data[sy as usize * src.width + sx as usize];
+                let d = &mut self.data[dy as usize * self.width + dx as usize];
+                *d = over(*d, s);
+            }
+        }
+    }
+}
+
+/// Premultiplied `src` over `dst`.
+pub fn over(dst: u32, src: u32) -> u32 {
+    let alpha = (src >> 24) as u8;
+    if alpha == 255 {
+        return src;
+    }
+    if alpha == 0 {
+        return dst;
+    }
+    let mut out = 0;
+    for shift in [0, 8, 16, 24] {
+        let v = ((src >> shift) as u8).saturating_add(mul((dst >> shift) as u8, 255 - alpha));
+        out |= (v as u32) << shift;
+    }
+    out
 }
 
 fn shrink(src: &Pixels, factor: usize) -> Pixels {
@@ -79,4 +158,37 @@ pub fn pack(r: u8, g: u8, b: u8, a: u8) -> u32 {
 pub fn mul(x: u8, y: u8) -> u8 {
     let t = x as u32 * y as u32 + 128;
     ((t + (t >> 8)) >> 8) as u8
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn over_keeps_opaque_pixels_and_mixes_half_transparent_ones() {
+        assert_eq!(over(0xff00_00ff, 0xffff_0000), 0xffff_0000);
+        assert_eq!(over(0xff00_00ff, 0), 0xff00_00ff);
+        // Half transparent red, premultiplied, over opaque blue.
+        assert_eq!(over(0xff00_00ff, 0x8080_0000), 0xff80_007f);
+    }
+
+    #[test]
+    fn draw_clips_to_the_target() {
+        let mut target = Pixels::new(4, 4);
+        let src = Pixels { width: 2, height: 2, data: vec![0xffff_ffff; 4] };
+        target.draw(3, -1, &src, 0, 0, 2, 2);
+        let lit: Vec<usize> = (0..16).filter(|&i| target.data[i] != 0).collect();
+        assert_eq!(lit, [3]);
+    }
+
+    #[test]
+    fn saved_png_loads_back_the_same() {
+        let path = std::env::temp_dir().join(format!("vxace-parallax-mapper-test-{}.png", std::process::id()));
+        let image = Pixels { width: 2, height: 1, data: vec![0xff10_2030, 0x8040_0000] };
+        image.save(&path).unwrap();
+        let loaded = Pixels::load(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!((loaded.width, loaded.height), (2, 1));
+        assert_eq!(loaded.data, image.data);
+    }
 }

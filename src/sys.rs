@@ -143,6 +143,15 @@ pub const WM_ERASEBKGND: u32 = 0x0014;
 pub const WM_MOUSEMOVE: u32 = 0x0200;
 pub const WM_LBUTTONDOWN: u32 = 0x0201;
 pub const WM_LBUTTONUP: u32 = 0x0202;
+pub const WM_LBUTTONDBLCLK: u32 = 0x0203;
+pub const WM_KEYUP: u32 = 0x0101;
+pub const GWL_WNDPROC: i32 = -4;
+pub const SB_HORZ: i32 = 0;
+pub const SB_VERT: i32 = 1;
+pub const MB_ICONWARNING: u32 = 0x30;
+pub const MB_ICONERROR: u32 = 0x10;
+pub const HKEY_LOCAL_MACHINE: usize = 0x8000_0002;
+pub const RRF_RT_REG_SZ: u32 = 0x2;
 pub const WM_CAPTURECHANGED: u32 = 0x0215;
 pub const WM_MOUSELEAVE: u32 = 0x02a3;
 pub const WS_CHILD: u32 = 0x4000_0000;
@@ -164,6 +173,15 @@ pub const DIB_RGB_COLORS: u32 = 0;
 pub const VK_F2: usize = 0x71;
 pub const VK_F3: usize = 0x72;
 pub const VK_F4: usize = 0x73;
+pub const VK_BACK: usize = 0x08;
+pub const VK_SHIFT: usize = 0x10;
+pub const VK_CONTROL: usize = 0x11;
+pub const VK_ESCAPE: usize = 0x1b;
+pub const VK_LEFT: usize = 0x25;
+pub const VK_UP: usize = 0x26;
+pub const VK_RIGHT: usize = 0x27;
+pub const VK_DOWN: usize = 0x28;
+pub const VK_DELETE: usize = 0x2e;
 
 #[link(name = "kernel32")]
 extern "system" {
@@ -214,6 +232,19 @@ extern "system" {
     pub fn SetCapture(hwnd: HWND) -> HWND;
     pub fn ReleaseCapture() -> BOOL;
     pub fn TrackMouseEvent(track: *mut TRACKMOUSEEVENT) -> BOOL;
+    pub fn SetWindowLongW(hwnd: HWND, index: i32, value: i32) -> i32;
+    pub fn CallWindowProcW(proc: usize, hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> isize;
+    pub fn GetScrollPos(hwnd: HWND, bar: i32) -> i32;
+    pub fn GetKeyState(key: i32) -> i16;
+    pub fn GetCapture() -> HWND;
+    pub fn SetFocus(hwnd: HWND) -> HWND;
+    pub fn MessageBeep(kind: u32) -> BOOL;
+    pub fn MessageBoxW(hwnd: HWND, text: *const u16, caption: *const u16, kind: u32) -> i32;
+}
+
+#[link(name = "advapi32")]
+extern "system" {
+    pub fn RegGetValueW(key: usize, subkey: *const u16, value: *const u16, flags: u32, kind: *mut u32, data: *mut c_void, size: *mut u32) -> i32;
 }
 
 #[link(name = "comctl32")]
@@ -248,6 +279,11 @@ pub fn wide(s: &str) -> Vec<u16> {
 pub fn from_wide(buf: &[u16]) -> String {
     let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
     String::from_utf16_lossy(&buf[..end])
+}
+
+/// True while `key` is held down.
+pub unsafe fn key_down(key: usize) -> bool {
+    GetKeyState(key as i32) < 0
 }
 
 pub unsafe fn class_name(hwnd: HWND) -> String {

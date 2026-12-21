@@ -39,12 +39,13 @@ fn api() -> Option<&'static Api> {
     API.get().and_then(|a| a.as_ref())
 }
 
-/// Evaluates `code`; returns Ruby's error state, 0 when it ran without raising.
-#[allow(dead_code)]
-pub fn eval(code: &str) -> Option<i32> {
-    let api = api()?;
-    let code = CString::new(code).ok()?;
-    Some(unsafe { (api.eval)(code.as_ptr()) })
+/// Evaluates `code`, a NUL-terminated string, with the original RGSSEval;
+/// returns what it returns, Ruby's error state.
+pub unsafe fn eval_raw(code: *const c_char) -> i32 {
+    match api() {
+        Some(api) => (api.eval)(code),
+        None => -1,
+    }
 }
 
 pub fn get_int(expr: &str) -> Option<i32> {
