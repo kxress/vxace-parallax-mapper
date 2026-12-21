@@ -1,6 +1,6 @@
 # VX Ace Parallax Mapper
 
-Parallax mapping inside the RPG Maker VX Ace map editor. You pick tiles in the tileset palette and place them anywhere on the map, to the pixel. Saving the project draws them into images and adds those to the map as Victor Engine fog layers.
+Parallax mapping inside the RPG Maker VX Ace map editor. You pick tiles in the tileset palette and place them anywhere on the map, to the pixel. Saving the project draws them into images and adds those to the map as Victor Engine fog layers. A short game script makes the placed tiles block the player as painted tiles would.
 
 ## Install
 
@@ -17,22 +17,24 @@ To install by hand instead:
 
 To uninstall, delete the copy and the Start menu shortcut.
 
-The game needs Victor Engine's Basic Module and Fog and Overlay scripts to show the layers.
+The game needs Victor Engine's Basic Module and Fog and Overlay scripts to show the layers. For the placed tiles to block the player, it also needs `parallax_mapper.rb` from the release, as [Passage in game](#passage-in-game) explains.
+
+When you save a project, the editor copies its `RGSS301.dll` into the project's `System` folder, as it always does. The game can't run with the DLL from the release, so the DLL makes the editor copy `RGSS301_orig.dll` to `System/RGSS301.dll` instead.
 
 ## Place tiles
 
 1. Select tiles in the tileset palette, as you would to paint them.
-2. Click the third toolbar button to place below the player, or the fourth to place above.
+2. Click the third toolbar button.
 3. Click the map. The tiles go where the mouse is, and follow it until you release the button.
 4. Save the project.
 
-While a button is on, the map view works like this:
+While the button is on, the map view works like this:
 
 | Input | Does |
 |-------|------|
 | Click | places the selected tiles, their top left tile centered on the mouse |
 | Shift+click | places them on the grid |
-| Ctrl+click | picks the topmost placed tiles under the mouse, on the button's layer; drag to move them |
+| Ctrl+click | picks the topmost placed tiles under the mouse; drag to move them |
 | Shift while dragging | keeps them on the grid |
 | Arrows | move the picked tiles one pixel, or one tile with Shift |
 | Delete | removes the picked tiles |
@@ -40,7 +42,9 @@ While a button is on, the map view works like this:
 | Esc | drops the pick, or else turns the button off |
 | Right click | copies a map tile to the palette, as usual |
 
-Each block of tiles you place is a sprite. The sprites of map 13 are kept in `Data/Parallax013.rvdata2`. When you save the project, the editor also writes `Graphics/Fogs/Parallax013_Below.png` and `Graphics/Fogs/Parallax013_Above.png`, and adds a fog block for each image at the end of the map note:
+Each block of tiles you place is a sprite. Tiles with the star in the tileset's passage settings go above the player, and the others below it, as when you paint them. So a tree whose top has the star and whose trunk doesn't is one sprite, with its top over the player and its trunk under. Where sprites overlap, the one whose bottom edge is lower on the map covers the other. With the same bottom edge, the one placed later is on top.
+
+The sprites of map 13 are kept in `Data/Parallax013.rvdata2`. When you save the project, the editor also writes `Graphics/Fogs/Parallax013_Below.png` and `Graphics/Fogs/Parallax013_Above.png`, and adds a fog block for each image at the end of the map note:
 
 ```
 <fog effect>
@@ -52,7 +56,26 @@ depth: 100
 </fog effect>
 ```
 
-Saving a map whose sprites changed replaces these blocks and images. A layer with no sprites gets neither, and its old image is deleted. Edit the sprites in the editor, not the images or the blocks.
+Saving a map whose sprites changed replaces these blocks and images. It also replaces them after a change to the tileset's image names, or to the star of a tile the sprites use. A change to a tile's passage doesn't need them replaced, since the game reads passage from the tileset. An edit to a tileset's image file doesn't count. To draw the layers again after one, move a sprite and move it back, then save. A layer with no tiles gets neither image nor block, and its old image is deleted. Edit the sprites in the editor, not the images or the blocks.
+
+## Passage in game
+
+The images only show the tiles. For the tiles to block the player, open the script editor in each project and paste [`parallax_mapper.rb`](game/parallax_mapper.rb) in a new script below ▼ Materials. It needs no settings.
+
+Saving also records which placed tiles cover each cell of map 13, in `Data/Parallax013.rvdata2`. A tile covers the cell its center is in. In game, the script puts those tiles on top of the map's own tiles in each cell. Passage, ladders, bushes, counters, damage floors and terrain tags then follow the tileset's settings for them.
+
+The game decides a cell's passage by its topmost tile without the star. A cell with a tree trunk blocks as the trunk tile does. A cell with only a tree top, or with no placed tile, is left to the map's own tiles.
+
+The fourth toolbar button shows the passage of the placed tiles:
+
+| Cell | Shown |
+|------|-------|
+| blocks every direction | red |
+| passable | blue |
+| blocks some directions | a red bar on each blocked side |
+| no placed tile, or only tiles with the star | nothing; the map's tiles decide |
+
+The fourth button also shows the passage of the sprite you are placing, before you click.
 
 ## Show other fog layers
 
@@ -78,7 +101,7 @@ depth: 100
 
 ## Limits
 
-- Autotiles, the tiles of A1 to A4, cannot be placed yet. Clicking with only autotiles selected beeps.
+- Autotiles, the tiles of A1 to A4, can't be placed. They are for painting ground and walls on the grid; the mapper is for objects such as trees and bushes. Clicking with only autotiles selected beeps.
 - Only fog layers with `move: 32` and `zoom: 100` are drawn, the ones fixed to the map. A layer that scrolls at its own speed has no fixed place in the editor.
 - Opacity and blend are drawn; hue and tone are not.
 - Images must be PNG.

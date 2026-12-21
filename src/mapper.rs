@@ -416,7 +416,7 @@ impl Mapper {
         }
         let brush = palette::brush(view).filter(|b| b.tiles.iter().flatten().any(|&id| self.tileset.draws(id)));
         let Some(brush) = brush else {
-            // Region mode, or only autotiles, which are not drawn yet.
+            // Region mode, or only autotiles, which sprites do not hold.
             MessageBeep(MB_ICONWARNING);
             return false;
         };
