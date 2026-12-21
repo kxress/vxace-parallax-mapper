@@ -2,22 +2,26 @@
 // Data/ParallaxNNN.rvdata2, which Ruby reads and writes with Marshal like
 // the editor's own data:
 //
-//   {'version' => 1, 'sprites' => [{'layer' => 0, 'x' => 40, 'y' => 8,
-//     'width' => 2, 'height' => 1, 'tiles' => [[0, 0, 5], [0, 0, 6]]}]}
+//   {'version' => 2, 'signature' => '5f0c…', 'sprites' => [{'x' => 40,
+//     'y' => 8, 'width' => 2, 'height' => 1, 'tiles' => [[0, 0, 5],
+//     [0, 0, 6]]}], 'cells' => <Table>}
 //
-// `layer` is 0 below the player and 1 above. x and y are the top left
-// corner in map pixels. `tiles` holds the map layer 0 to 2 tile IDs of each
-// tile, row by row.
+// x and y are the top left corner in map pixels. `tiles` holds the map
+// layer 0 to 2 tile IDs of each tile, row by row. `cells` is what the game
+// script reads: the tile IDs in each map cell, see passage::cells. The
+// signature tells whether the tileset changed since the save, see
+// `signature`. Version 1 files also had a `layer` for each sprite, which is
+// now read from the tileset's flags.
 
-use crate::tileset::{Tile, TILE};
+use crate::passage::Table;
+use crate::tileset::{is_star, placeable, Tile, TILE};
 
-const VERSION: i32 = 1;
+const VERSION: i32 = 2;
 /// How many changes undo keeps per map.
 const UNDO_LIMIT: usize = 200;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sprite {
-    pub layer: u8,
     pub x: i32,
     pub y: i32,
     /// Size in tiles.
@@ -33,14 +37,27 @@ impl Sprite {
     }
 }
 
+/// The order sprites draw in, as indexes: by their bottom edge, so that a
+/// sprite lower on the map covers the ones above it, as RPG Maker draws
+/// characters. Of two with the same bottom edge, the later one covers the
+/// other.
+pub fn draw_order<'a>(sprites: impl IntoIterator<Item = &'a Sprite>) -> Vec<usize> {
+    let bottoms: Vec<i32> = sprites.into_iter().map(|s| s.y + (s.height * TILE) as i32).collect();
+    let mut order: Vec<usize> = (0..bottoms.len()).collect();
+    order.sort_by_key(|&i| bottoms[i]);
+    order
+}
+
 #[derive(Default)]
 pub struct MapSprites {
-    /// In drawing order.
+    /// In the order they were placed.
     pub sprites: Vec<Sprite>,
     undo: Vec<Vec<Sprite>>,
     redo: Vec<Vec<Sprite>>,
     /// Changed since the last save.
     pub dirty: bool,
+    /// The signature in the map's file, None when there is no file.
+    pub signature: Option<String>,
     /// Why the map's file could not be read. Changes are refused then, so
     /// that a save cannot replace the file with only the new sprites.
     pub error: Option<String>,
@@ -83,57 +100,87 @@ pub fn file(map_id: i32) -> String {
     format!("Data/Parallax{map_id:03}.rvdata2")
 }
 
+/// What the saved images and cells of `sprites` depend on besides the
+/// sprites: the tileset's images and which of the sprites' tiles have the
+/// star. When it differs from the one in the file, saving draws them again.
+/// Empty for no sprites.
+pub fn signature(sprites: &[Sprite], names: &[String], flags: &[u16]) -> String {
+    let mut ids: Vec<u16> = sprites.iter().flat_map(|s| s.tiles.iter().flatten().copied()).filter(|&id| placeable(id)).collect();
+    if ids.is_empty() {
+        return String::new();
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    // FNV-1a, 64 bits.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut add = |bytes: &[u8]| {
+        for &b in bytes {
+            hash = (hash ^ b as u64).wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    add(names.join("|").as_bytes());
+    for id in ids {
+        add(&id.to_le_bytes());
+        add(&[is_star(flags, id) as u8]);
+    }
+    format!("{hash:016x}")
+}
+
 /// A Ruby expression whose value is `parse`'s input for map `map_id`: the
-/// sprites as text, or "!" and the error.
+/// signature and the sprites as text, or "!" and the error.
 pub fn load_expr(map_id: i32) -> String {
     format!(
-        "begin; f = '{}'; File.exist?(f) ? load_data(f)['sprites'].map {{ |s| ([s['layer'], s['x'], s['y'], s['width'], s['height']] + s['tiles'].flatten).join(',') }}.join(';') : ''; rescue Exception => e; '!' + e.message.to_s; end",
+        "begin; f = '{}'; if File.exist?(f); d = load_data(f); d['signature'].to_s + '/' + d['sprites'].map {{ |s| ([s['x'], s['y'], s['width'], s['height']] + s['tiles'].flatten).join(',') }}.join(';'); else; ''; end; rescue Exception => e; '!' + e.message.to_s; end",
         file(map_id)
     )
 }
 
-/// Reads the text of `load_expr`: each sprite is its layer, x, y, width,
-/// height and tile IDs, separated by commas, and sprites are separated by
-/// semicolons.
-pub fn parse(text: &str) -> Result<Vec<Sprite>, String> {
+/// Reads the text of `load_expr`: the signature, a slash, then each sprite
+/// as its x, y, width, height and tile IDs, separated by commas, with
+/// sprites separated by semicolons. Empty when there is no file.
+pub fn parse(text: &str) -> Result<MapSprites, String> {
     if let Some(error) = text.strip_prefix('!') {
         return Err(error.to_string());
     }
-    text.split(';')
+    if text.is_empty() {
+        return Ok(MapSprites::default());
+    }
+    let (signature, list) = text.split_once('/').ok_or("no signature")?;
+    let sprites = list
+        .split(';')
         .filter(|s| !s.is_empty())
         .map(|s| {
             let numbers: Vec<i32> = s.split(',').map(|n| n.trim().parse::<i32>()).collect::<Result<_, _>>().map_err(|e| format!("{s:?}: {e}"))?;
-            let [layer, x, y, width, height, ids @ ..] = numbers.as_slice() else {
+            let [x, y, width, height, ids @ ..] = numbers.as_slice() else {
                 return Err(format!("{s:?}: too few numbers"));
             };
             let (width, height) = (*width as usize, *height as usize);
-            if !(0..=1).contains(layer) || width == 0 || height == 0 || ids.len() != width * height * 3 {
+            if width == 0 || height == 0 || ids.len() != width * height * 3 {
                 return Err(format!("{s:?}: not a sprite"));
             }
             let tiles = ids.chunks_exact(3).map(|t| [t[0] as u16, t[1] as u16, t[2] as u16]).collect();
-            Ok(Sprite { layer: *layer as u8, x: *x, y: *y, width, height, tiles })
+            Ok(Sprite { x: *x, y: *y, width, height, tiles })
         })
-        .collect()
+        .collect::<Result<_, _>>()?;
+    Ok(MapSprites { sprites, signature: Some(signature.to_string()), ..Default::default() })
 }
 
-/// Ruby code that saves `sprites` as map `map_id`'s file.
-pub fn save_code(map_id: i32, sprites: &[Sprite]) -> String {
+/// Ruby code that saves `sprites` as map `map_id`'s file, with `signature`
+/// and `cells`.
+pub fn save_code(map_id: i32, sprites: &[Sprite], signature: &str, cells: Option<&Table>) -> String {
     let sprites: Vec<String> = sprites
         .iter()
         .map(|s| {
             let tiles: Vec<String> = s.tiles.iter().map(|t| format!("[{},{},{}]", t[0], t[1], t[2])).collect();
-            format!(
-                "{{'layer'=>{},'x'=>{},'y'=>{},'width'=>{},'height'=>{},'tiles'=>[{}]}}",
-                s.layer,
-                s.x,
-                s.y,
-                s.width,
-                s.height,
-                tiles.join(",")
-            )
+            format!("{{'x'=>{},'y'=>{},'width'=>{},'height'=>{},'tiles'=>[{}]}}", s.x, s.y, s.width, s.height, tiles.join(","))
         })
         .collect();
-    format!("save_data({{'version'=>{VERSION},'sprites'=>[{}]}}, '{}')", sprites.join(","), file(map_id))
+    let cells = cells.map_or("nil".to_string(), |t| format!("Table._load(['{}'].pack('H*'))", t.to_hex()));
+    format!(
+        "save_data({{'version'=>{VERSION},'signature'=>'{signature}','sprites'=>[{}],'cells'=>{cells}}}, '{}')",
+        sprites.join(","),
+        file(map_id)
+    )
 }
 
 #[cfg(test)]
@@ -141,24 +188,49 @@ mod tests {
     use super::*;
 
     fn sprite(x: i32) -> Sprite {
-        Sprite { layer: 1, x, y: -3, width: 2, height: 1, tiles: vec![[0, 0, 5], [1536, 0, 6]] }
+        Sprite { x, y: -3, width: 2, height: 1, tiles: vec![[0, 0, 5], [1536, 0, 6]] }
     }
 
     #[test]
     fn parses_what_the_load_expression_gives() {
-        assert_eq!(parse(""), Ok(vec![]));
-        assert_eq!(parse("1,40,-3,2,1,0,0,5,1536,0,6;1,41,-3,2,1,0,0,5,1536,0,6"), Ok(vec![sprite(40), sprite(41)]));
+        let map = parse("").unwrap();
+        assert_eq!((map.sprites, map.signature), (vec![], None));
+        let map = parse("ab/40,-3,2,1,0,0,5,1536,0,6;41,-3,2,1,0,0,5,1536,0,6").unwrap();
+        assert_eq!((map.sprites, map.signature), (vec![sprite(40), sprite(41)], Some("ab".into())));
+        assert_eq!(parse("/").unwrap().signature, Some(String::new()));
         assert!(parse("!No such file").is_err());
-        assert!(parse("1,40,-3,2,1,0,0,5").is_err());
-        assert!(parse("2,40,-3,1,1,0,0,5").is_err());
+        assert!(parse("/40,-3,2,1,0,0,5").is_err());
+        assert!(parse("40,-3,1,1,0,0,5").is_err());
     }
 
     #[test]
     fn save_code_writes_the_documented_hash() {
         assert_eq!(
-            save_code(7, &[sprite(40)]),
-            "save_data({'version'=>1,'sprites'=>[{'layer'=>1,'x'=>40,'y'=>-3,'width'=>2,'height'=>1,'tiles'=>[[0,0,5],[1536,0,6]]}]}, 'Data/Parallax007.rvdata2')"
+            save_code(7, &[sprite(40)], "ab", None),
+            "save_data({'version'=>2,'signature'=>'ab','sprites'=>[{'x'=>40,'y'=>-3,'width'=>2,'height'=>1,'tiles'=>[[0,0,5],[1536,0,6]]}],'cells'=>nil}, 'Data/Parallax007.rvdata2')"
         );
+        let cells = Table { xsize: 1, ysize: 1, zsize: 1, data: vec![5] };
+        assert!(save_code(7, &[], "", Some(&cells)).contains("'cells'=>Table._load(['"));
+    }
+
+    #[test]
+    fn lower_sprites_draw_later_and_ties_keep_their_order() {
+        let at = |y: i32, height: usize| Sprite { x: 0, y, width: 1, height, tiles: vec![[0, 0, 1]; height] };
+        // Bottom edges 64, 32, 64 and 40.
+        let sprites = [at(0, 2), at(0, 1), at(32, 1), at(8, 1)];
+        assert_eq!(draw_order(&sprites), [1, 3, 0, 2]);
+    }
+
+    #[test]
+    fn signature_changes_with_the_star_of_a_used_tile() {
+        let names = vec!["Outside_B".to_string()];
+        let mut flags = vec![0; 8192];
+        let before = signature(&[sprite(0)], &names, &flags);
+        flags[7] = 0x10;
+        assert_eq!(signature(&[sprite(0)], &names, &flags), before);
+        flags[6] = 0x10;
+        assert_ne!(signature(&[sprite(0)], &names, &flags), before);
+        assert_eq!(signature(&[], &names, &flags), "");
     }
 
     #[test]

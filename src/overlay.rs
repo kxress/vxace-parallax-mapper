@@ -1,5 +1,6 @@
 // Draws the open map's fog layers and the mapper's sprites on the editor's
-// map view.
+// map view, and, when asked, which directions the mapper's tiles block in
+// game.
 //
 // The map view's OnDraw paints one tile row at a time into a 32-bit DIB
 // section, the row strip, and then blits the strip to the window. For each
@@ -16,6 +17,7 @@
 
 use crate::fog_image::{mul, FogImage};
 use crate::fog_note::{self, Fog};
+use crate::passage::{Table, BLOCKED};
 use crate::patch;
 use crate::sys::*;
 use core::ffi::c_void;
@@ -36,6 +38,13 @@ const PLAYER_DEPTH: i32 = 100;
 const NOTE_INTERVAL: u32 = 500;
 /// The selection's outline width in screen pixels.
 const OUTLINE: i32 = 2;
+/// How strongly the passage view tints, from 0 to 255, a cell that blocks
+/// every direction, the blocked sides of a cell, and a passable cell.
+const BLOCKED_TINT: u8 = 110;
+const SIDE_TINT: u8 = 210;
+const PASSABLE_TINT: u8 = 80;
+const BLOCKED_COLOR: u32 = 0xff0000;
+const PASSABLE_COLOR: u32 = 0x2080ff;
 
 /// An editor build on Steam. Its default branch has Workshop support; its
 /// "original" branch has the editor from before that. Both have the same map
@@ -110,6 +119,8 @@ static LAST_VIEW: AtomicUsize = AtomicUsize::new(0);
 pub static SHOW_LOWER: AtomicBool = AtomicBool::new(true);
 pub static SHOW_UPPER: AtomicBool = AtomicBool::new(true);
 pub static SHOW_ALL: AtomicBool = AtomicBool::new(true);
+/// Shows which directions the mapper's tiles block in game.
+pub static SHOW_PASSAGE: AtomicBool = AtomicBool::new(false);
 
 struct Layer {
     fog: Fog,
@@ -129,6 +140,8 @@ struct State {
     map_size: (i32, i32),
     /// The images of the map's tileset, in RPG::Tileset#tileset_names order.
     tileset: Vec<String>,
+    /// The tileset's flags, by tile id.
+    flags: Vec<u16>,
     read_at: Option<u32>,
     layers: Vec<Layer>,
     images: HashMap<PathBuf, Loaded>,
@@ -159,6 +172,9 @@ struct Paint {
     map_size: (i32, i32),
     items: Vec<Item>,
     outlines: Vec<Outline>,
+    /// The map's width in cells and, by cell, the directions the mapper's
+    /// tiles block, when the passage view is on. See passage::passage.
+    passage: Option<(usize, Vec<Option<u8>>)>,
 }
 
 thread_local! {
@@ -252,7 +268,8 @@ unsafe fn prepare(view: *mut u8) -> Option<Paint> {
     LAST_VIEW.store(hwnd as usize, Relaxed);
     crate::mapper::attach(view, hwnd);
     let (lower, upper) = shown();
-    if !(lower || upper) {
+    let passage = SHOW_PASSAGE.load(Relaxed);
+    if !(lower || upper || passage) {
         return None;
     }
     STATE.with(|state| {
@@ -265,12 +282,15 @@ unsafe fn prepare(view: *mut u8) -> Option<Paint> {
             .filter(|l| l.fog.opacity > 0)
             .map(|l| Item { x: 0, y: 0, opacity: l.fog.opacity.min(255) as u8, blend: l.fog.blend, depth: l.fog.depth, image: l.image.clone() })
             .collect();
-        let (sprites, outlines) = crate::mapper::items(state.map_id, &state.tileset, [lower, upper]);
+        let (sprites, outlines) = crate::mapper::items(state.map_id, &state.tileset, &state.flags, [lower, upper]);
         items.extend(sprites);
         // A stable sort: the mapper's layers come after fogs as deep, as
         // their fogs have the highest ids.
         items.sort_by_key(|i| i.depth);
-        (!items.is_empty() || !outlines.is_empty()).then_some(Paint { map_size: state.map_size, items, outlines })
+        // After items, which finds the brush under the mouse.
+        let (width, height) = (state.map_size.0.max(0) as usize, state.map_size.1.max(0) as usize);
+        let passage = passage.then(|| (width, crate::mapper::passage(state.map_id, &state.flags, width, height)));
+        (!items.is_empty() || !outlines.is_empty() || passage.is_some()).then_some(Paint { map_size: state.map_size, items, outlines, passage })
     })
 }
 
@@ -364,6 +384,25 @@ impl Paint {
                 blend(dst, src, item.opacity, item.blend);
             }
         }
+        let blocked = self.passage.as_ref().and_then(|(columns, cells)| {
+            let (x, y) = (usize::try_from(x).ok()?, usize::try_from(y).ok()?);
+            if x < *columns { cells.get(y * columns + x).copied().flatten() } else { None }
+        });
+        if let Some(blocked) = blocked {
+            let thick = (tile / 8).max(1);
+            let inside = if blocked == BLOCKED { tint(BLOCKED_COLOR, BLOCKED_TINT) } else { tint(PASSABLE_COLOR, PASSABLE_TINT) };
+            let side = tint(BLOCKED_COLOR, SIDE_TINT);
+            for map_y in top..bottom {
+                for map_x in left..right {
+                    let on_side = (blocked & 1 != 0 && map_y >= top + tile - thick)
+                        || (blocked & 2 != 0 && map_x < left + thick)
+                        || (blocked & 4 != 0 && map_x >= left + tile - thick)
+                        || (blocked & 8 != 0 && map_y < top + thick);
+                    let color = if on_side { side } else { inside };
+                    blend(core::slice::from_raw_parts_mut(at(map_x, map_y), 1), &[color], 255, 0);
+                }
+            }
+        }
         for o in &self.outlines {
             let (ox0, oy0) = (o.x.div_euclid(scale), o.y.div_euclid(scale));
             let (ox1, oy1) = ((o.x + o.width).div_euclid(scale), (o.y + o.height).div_euclid(scale));
@@ -398,6 +437,8 @@ impl State {
         let height = crate::ruby::get_int(&format!("{}.to_i", map("height"))).unwrap_or(0);
         let tileset = crate::ruby::get_string(&format!("($data_tilesets[$data_maps[{map_id}].tileset_id].tileset_names.join('|') rescue '')"));
         self.tileset = tileset.unwrap_or_default().split('|').map(String::from).collect();
+        let flags = crate::ruby::get_string(&format!("($data_tilesets[$data_maps[{map_id}].tileset_id].flags._dump(0).unpack('H*')[0] rescue '')"));
+        self.flags = flags.as_deref().and_then(Table::from_hex).map(|t| t.data).unwrap_or_default();
         let changed = map_id != self.map_id || note != self.note;
         self.map_id = map_id;
         self.note = note;
@@ -465,6 +506,12 @@ impl State {
         self.images.insert(path, Loaded { modified, image: image.clone() });
         image
     }
+}
+
+/// `color`, 0xRRGGBB, as a premultiplied pixel with `alpha`.
+fn tint(color: u32, alpha: u8) -> u32 {
+    let channel = |shift: u32| (mul((color >> shift) as u8, alpha) as u32) << shift;
+    (alpha as u32) << 24 | channel(16) | channel(8) | channel(0)
 }
 
 /// Blends premultiplied `src` over `dst` like an RGSS sprite with the given

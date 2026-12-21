@@ -1,6 +1,7 @@
-// Draws tiles from a map's tileset images. Tile IDs are the editor's: B to E
-// are 0 to 1023, A5 is 1536 to 1663, and the autotiles of A1 to A4 start at
-// 2048. Autotiles are not drawn yet.
+// Draws tiles from a map's tileset images, and splits them by the tileset's
+// flags into the tiles below the player and those above it. Tile IDs are the
+// editor's: B to E are 0 to 1023, A5 is 1536 to 1663, and the autotiles of A1
+// to A4 start at 2048. Autotiles are not drawn.
 
 use crate::fog_image::{FogImage, Pixels};
 use crate::sys::*;
@@ -14,12 +15,18 @@ const SHEETS: usize = 9;
 const A5: usize = 4;
 const B: usize = 5;
 
+/// The tileset flag of tiles drawn above the player, the star in the
+/// database's passage tab.
+pub const STAR: u16 = 0x10;
+
 /// Tile IDs for one map tile, map layers 0 to 2. 0 is no tile.
 pub type Tile = [u16; 3];
 
 #[derive(Default)]
 pub struct Tileset {
     names: Vec<String>,
+    /// RPG::Tileset#flags, by tile ID.
+    pub flags: Vec<u16>,
     sheets: Vec<Option<Pixels>>,
     /// Images of tile blocks already drawn, by `key`.
     images: HashMap<Vec<u16>, Arc<FogImage>>,
@@ -52,6 +59,18 @@ impl Tileset {
         source(id).is_some_and(|(sheet, ..)| self.sheets.get(sheet).is_some_and(|s| s.is_some()))
     }
 
+    /// The tiles below the player and those above it, as RPG Maker draws
+    /// them: a tile whose flags have the star goes above. Tiles that cannot
+    /// be placed, such as autotiles, become 0 in both.
+    pub fn split(&self, tiles: &[Tile]) -> [Vec<Tile>; 2] {
+        let part = |above: bool| tiles.iter().map(|t| t.map(|id| if placeable(id) && self.is_star(id) == above { id } else { 0 })).collect();
+        [part(false), part(true)]
+    }
+
+    pub fn is_star(&self, id: u16) -> bool {
+        is_star(&self.flags, id)
+    }
+
     /// The image of a block of `width` by `height` tiles, row by row.
     pub fn image(&mut self, width: usize, height: usize, tiles: &[Tile]) -> Arc<FogImage> {
         let key: Vec<u16> = [width as u16, height as u16].into_iter().chain(tiles.iter().flatten().copied()).collect();
@@ -77,6 +96,16 @@ impl Tileset {
             target.draw(x, y, sheet, sx, sy, TILE, TILE);
         }
     }
+}
+
+/// True when tile `id` has the star in `flags`, a tileset's flags.
+pub fn is_star(flags: &[u16], id: u16) -> bool {
+    flags.get(id as usize).is_some_and(|f| f & STAR != 0)
+}
+
+/// True for the tiles a sprite can hold: B to E and A5.
+pub fn placeable(id: u16) -> bool {
+    source(id).is_some()
 }
 
 /// The tileset image and the top left corner in it of tile `id`, for the
@@ -156,8 +185,19 @@ mod tests {
     }
 
     #[test]
-    fn autotiles_are_not_drawn_yet() {
+    fn autotiles_are_not_drawn() {
         assert_eq!(source(2048), None);
         assert_eq!(source(2859), None);
+    }
+
+    #[test]
+    fn star_tiles_go_above_and_autotiles_nowhere() {
+        let mut flags = vec![0; 8192];
+        flags[0] = STAR;
+        flags[6] = STAR;
+        let tileset = Tileset { flags, ..Default::default() };
+        let [below, above] = tileset.split(&[[2048, 0, 5], [0, 0, 6], [1536, 0, 6]]);
+        assert_eq!(below, [[0, 0, 5], [0, 0, 0], [1536, 0, 0]]);
+        assert_eq!(above, [[0, 0, 0], [0, 0, 6], [0, 0, 6]]);
     }
 }

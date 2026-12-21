@@ -14,6 +14,7 @@ mod log;
 mod mapper;
 mod overlay;
 mod palette;
+mod passage;
 mod patch;
 mod ruby;
 mod sprites;

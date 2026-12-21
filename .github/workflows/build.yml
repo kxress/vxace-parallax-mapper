@@ -23,7 +23,7 @@ jobs:
           $dir = 'dist\vxace-parallax-mapper'
           New-Item -ItemType Directory $dir | Out-Null
           Copy-Item target\i686-pc-windows-msvc\release\vxace_parallax_mapper.dll "$dir\RGSS301.dll"
-          Copy-Item tools\install.ps1, tools\install.cmd, LICENSE $dir
+          Copy-Item tools\install.ps1, tools\install.cmd, game\parallax_mapper.rb, LICENSE $dir
           Compress-Archive "$dir\*" dist\vxace-parallax-mapper.zip
       - uses: actions/upload-artifact@v7
         with:

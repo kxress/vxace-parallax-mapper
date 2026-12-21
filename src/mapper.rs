@@ -1,16 +1,20 @@
 // The parallax mapper: a mode in which a click on the map view places the
 // tile palette's brush as a sprite, a block of tiles at any pixel, instead
-// of painting tiles. Each map has two layers of sprites, below and above
-// the player. Saving the project draws each layer to one image in
-// Graphics/Fogs and adds a fog block for it to the map's note, for Victor
-// Engine's Fog and Overlay script. A layer with no sprites has neither.
+// of painting tiles. A sprite's tiles with the star in the tileset's flags
+// go above the player, the others below it, as RPG Maker draws them. A
+// sprite lower on the map covers the ones above it (sprites::draw_order).
+// Saving the project draws all the tiles below the player to one image in
+// Graphics/Fogs and those above it to another, and adds a fog block for
+// each to the map's note, for Victor Engine's Fog and Overlay script. A
+// layer with no tiles has neither. The save also writes, for the game
+// script, which tiles are in each map cell (passage::cells).
 //
 // In the mode, on the map view:
 // - a click places the brush with its top left tile centered on the mouse,
 //   or with Shift held on the grid; the sprite follows the mouse until the
 //   button is released
-// - Ctrl+click picks the topmost sprite of the layer under the mouse and
-//   drags it, again on the grid with Shift held
+// - Ctrl+click picks the topmost sprite under the mouse and drags it, again
+//   on the grid with Shift held
 // - Delete removes the selected sprite, the arrows move it a pixel or, with
 //   Shift, a tile, Ctrl+Z undoes, Ctrl+Y redoes, and Esc deselects or
 //   leaves the mode.
@@ -18,14 +22,15 @@
 use crate::fog_image::Pixels;
 use crate::overlay::{self, Item, Outline};
 use crate::palette;
-use crate::sprites::{self, MapSprites, Sprite};
+use crate::passage::{self, Table};
+use crate::sprites::{self, draw_order, MapSprites, Sprite};
 use crate::sys::*;
 use crate::tileset::{Tileset, TILE};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
-use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
 pub struct Layer {
     pub suffix: &'static str,
@@ -43,9 +48,8 @@ const T: i32 = TILE as i32;
 const KEY_Y: usize = 0x59;
 const KEY_Z: usize = 0x5a;
 
-/// The layer clicks place sprites on, or -1 when the map view works as
-/// usual.
-static MODE: AtomicI32 = AtomicI32::new(-1);
+/// Clicks on the map view place sprites.
+static MODE: AtomicBool = AtomicBool::new(false);
 /// The main map view: its C++ object and its window.
 static VIEW: AtomicUsize = AtomicUsize::new(0);
 static VIEW_HWND: AtomicUsize = AtomicUsize::new(0);
@@ -76,8 +80,10 @@ struct Mapper {
     hover: Option<(i32, i32)>,
     /// TrackMouseEvent will send WM_MOUSELEAVE.
     tracking: bool,
-    /// Where the last paint drew the brush under the mouse.
-    ghost: Option<Rect>,
+    /// The brush under the mouse, as the last paint drew it.
+    ghost: Option<Sprite>,
+    /// The layers the last paint showed, below and above the player.
+    shown: [bool; 2],
     /// The arrows moved the selected sprite since the last other change, so
     /// the next arrow joins that change.
     nudging: bool,
@@ -104,15 +110,14 @@ pub fn fog_name(map_id: i32, layer: usize) -> String {
     format!("Parallax{map_id:03}_{}", LAYERS[layer].suffix)
 }
 
-/// The layer clicks place sprites on, if the mode is on.
-pub fn mode() -> Option<usize> {
-    usize::try_from(MODE.load(Relaxed)).ok()
+/// True when clicks place sprites.
+pub fn mode() -> bool {
+    MODE.load(Relaxed)
 }
 
-/// Turns the mode on for `layer`, or off.
-pub fn set_mode(layer: Option<usize>) {
-    let value = layer.map_or(-1, |l| l as i32);
-    if MODE.swap(value, Relaxed) == value {
+/// Turns the mode on or off.
+pub fn set_mode(on: bool) {
+    if MODE.swap(on, Relaxed) == on {
         return;
     }
     with(|m| {
@@ -120,14 +125,13 @@ pub fn set_mode(layer: Option<usize>) {
         m.drag = None;
         m.nudging = false;
     });
-    crate::log!("placing: {}", layer.map_or("off", |l| LAYERS[l].suffix));
-    match layer {
-        Some(layer) => {
-            // Placing on a hidden layer would show nothing.
-            let (lower, upper) = overlay::shown();
-            overlay::show(lower || layer == 0, upper || layer == 1);
-        }
-        None => overlay::redraw(),
+    crate::log!("placing: {}", if on { "on" } else { "off" });
+    let (lower, upper) = overlay::shown();
+    if on && !lower && !upper {
+        // With both layers hidden, placing would show nothing.
+        overlay::show(true, true);
+    } else {
+        overlay::redraw();
     }
 }
 
@@ -149,16 +153,29 @@ pub unsafe fn attach(view: *mut u8, hwnd: HWND) {
 }
 
 /// What the map view draws for the mapper on map `map_id`, whose tileset
-/// has the images `tileset`: the sprites of the layers `shown`, the brush
-/// under the mouse and the selected sprite's outline.
-pub fn items(map_id: i32, tileset: &[String], shown: [bool; 2]) -> (Vec<Item>, Vec<Outline>) {
-    with(|m| m.items(map_id, tileset, shown))
+/// has the images `tileset` and the flags `flags`: the sprites' tiles on the
+/// layers `shown`, below and above the player, the brush under the mouse and
+/// the selected sprite's outline.
+pub fn items(map_id: i32, tileset: &[String], flags: &[u16], shown: [bool; 2]) -> (Vec<Item>, Vec<Outline>) {
+    with(|m| m.items(map_id, tileset, flags, shown))
+}
+
+/// The directions the tiles of map `map_id`'s sprites, and of the brush
+/// under the mouse as the last `items` drew it, block in each cell of the
+/// `width` by `height` map, with the tileset's `flags`. See
+/// passage::passage.
+pub fn passage(map_id: i32, flags: &[u16], width: usize, height: usize) -> Vec<Option<u8>> {
+    with(|m| {
+        let placed = m.maps.get(&map_id).map_or(&[][..], |s| s.sprites.as_slice());
+        let all: Vec<&Sprite> = placed.iter().chain(m.ghost.as_ref()).collect();
+        passage::passage(&passage::cells(&all, flags, width, height), flags)
+    })
 }
 
 /// Handles a key for the mode while the map view has the focus. True when
 /// the editor must not see it.
 pub unsafe fn on_key(msg: &MSG) -> bool {
-    if mode().is_none() || msg.hwnd as usize != VIEW_HWND.load(Relaxed) {
+    if !mode() || msg.hwnd as usize != VIEW_HWND.load(Relaxed) {
         return false;
     }
     let key = msg.wparam;
@@ -177,7 +194,7 @@ pub unsafe fn on_key(msg: &MSG) -> bool {
         KEY_Y if ctrl => with(|m| m.undo(false)),
         VK_ESCAPE => {
             if !with(|m| m.deselect()) {
-                set_mode(None);
+                set_mode(false);
             }
         }
         VK_LEFT | VK_UP | VK_RIGHT | VK_DOWN => return with(|m| m.nudge(key, shift)),
@@ -225,7 +242,7 @@ unsafe fn on_view_message(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) ->
             // In the mode the brush under the mouse takes the place of the
             // editor's grid cursor. A right drag still copies map tiles to
             // the palette's brush.
-            (dragging || (mode().is_some() && wparam & MK_RBUTTON == 0)).then_some(0)
+            (dragging || (mode() && wparam & MK_RBUTTON == 0)).then_some(0)
         }
         WM_MOUSELEAVE => {
             with(|m| {
@@ -236,10 +253,12 @@ unsafe fn on_view_message(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) ->
             None
         }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
-            let layer = mode()?;
+            if !mode() {
+                return None;
+            }
             SetFocus(hwnd);
             let point = to_map(hwnd, view, lparam)?;
-            if with(|m| m.press(view, point, layer, wparam & MK_CONTROL != 0, wparam & MK_SHIFT != 0)) {
+            if with(|m| m.press(view, point, wparam & MK_CONTROL != 0, wparam & MK_SHIFT != 0)) {
                 SetCapture(hwnd);
             }
             show_notice();
@@ -247,7 +266,7 @@ unsafe fn on_view_message(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) ->
         }
         WM_LBUTTONUP => {
             let dragged = with(|m| m.drag.take().is_some());
-            if !dragged && mode().is_none() {
+            if !dragged && !mode() {
                 return None;
             }
             if GetCapture() == hwnd {
@@ -278,8 +297,7 @@ impl Mapper {
 
     /// Where the brush under the mouse goes, if it shows.
     unsafe fn ghost_at(&self) -> Option<(i32, i32)> {
-        mode()?;
-        if self.drag.is_some() || key_down(VK_CONTROL) {
+        if !mode() || self.drag.is_some() || key_down(VK_CONTROL) {
             return None;
         }
         let (x, y) = self.hover?;
@@ -289,7 +307,7 @@ impl Mapper {
     /// Repaints where the brush under the mouse was and where it is now.
     fn refresh_ghost(&mut self) {
         unsafe {
-            invalidate(self.ghost);
+            invalidate(self.ghost.as_ref().map(Sprite::rect));
             let view = VIEW.load(Relaxed) as *const u8;
             if let (Some((x, y)), Some((w, h))) = (self.ghost_at(), palette::brush_size(view)) {
                 invalidate(Some((x, y, w as i32 * T, h as i32 * T)));
@@ -297,7 +315,7 @@ impl Mapper {
         }
     }
 
-    fn items(&mut self, map_id: i32, names: &[String], shown: [bool; 2]) -> (Vec<Item>, Vec<Outline>) {
+    fn items(&mut self, map_id: i32, names: &[String], flags: &[u16], shown: [bool; 2]) -> (Vec<Item>, Vec<Outline>) {
         if map_id != self.map_id {
             self.map_id = map_id;
             self.selected = None;
@@ -305,23 +323,34 @@ impl Mapper {
             self.nudging = false;
         }
         self.ghost = None;
+        self.shown = shown;
         if map_id <= 0 {
             return Default::default();
         }
         self.tileset.set_names(names);
-        let mut items = Vec::new();
-        let map = self.maps.entry(map_id).or_insert_with(|| load(map_id));
-        for s in map.sprites.iter().filter(|s| shown[s.layer as usize]) {
-            let image = self.tileset.image(s.width, s.height, &s.tiles);
-            items.push(Item { x: s.x, y: s.y, opacity: 255, blend: 0, depth: LAYERS[s.layer as usize].depth, image });
+        if self.tileset.flags != flags {
+            self.tileset.flags = flags.to_vec();
         }
         let view = VIEW.load(Relaxed) as *const u8;
-        if let (Some(layer), Some((x, y))) = (mode(), unsafe { self.ghost_at() }) {
+        if let Some((x, y)) = unsafe { self.ghost_at() } {
             let brush = unsafe { palette::brush(view) };
-            if let Some(brush) = brush.filter(|b| shown[layer] && b.tiles.iter().flatten().any(|&id| self.tileset.draws(id))) {
-                let image = self.tileset.image(brush.width, brush.height, &brush.tiles);
-                self.ghost = Some((x, y, brush.width as i32 * T, brush.height as i32 * T));
-                items.push(Item { x, y, opacity: GHOST_OPACITY, blend: 0, depth: LAYERS[layer].depth, image });
+            if let Some(b) = brush.filter(|b| b.tiles.iter().flatten().any(|&id| self.tileset.draws(id))) {
+                self.ghost = Some(Sprite { x, y, width: b.width, height: b.height, tiles: b.tiles });
+            }
+        }
+        let map = self.maps.entry(map_id).or_insert_with(|| load(map_id));
+        // The brush under the mouse draws among the sprites where it would
+        // go, after the ones placed.
+        let all: Vec<&Sprite> = map.sprites.iter().chain(self.ghost.as_ref()).collect();
+        let mut items = Vec::new();
+        for i in draw_order(all.iter().copied()) {
+            let s = all[i];
+            let opacity = if i == map.sprites.len() { GHOST_OPACITY } else { 255 };
+            for (layer, tiles) in self.tileset.split(&s.tiles).into_iter().enumerate() {
+                if shown[layer] && tiles.iter().flatten().any(|&id| id != 0) {
+                    let image = self.tileset.image(s.width, s.height, &tiles);
+                    items.push(Item { x: s.x, y: s.y, opacity, blend: 0, depth: LAYERS[layer].depth, image });
+                }
             }
         }
         let outlines = self.selected_rect().map(|(x, y, width, height)| Outline { x, y, width, height });
@@ -337,7 +366,7 @@ impl Mapper {
         }
         self.hover = Some(point);
         let Some(drag) = self.drag.as_mut() else {
-            if mode().is_some() {
+            if mode() {
                 self.refresh_ghost();
             }
             return false;
@@ -364,10 +393,10 @@ impl Mapper {
         true
     }
 
-    /// Places the brush at `point` on `layer`, on the grid when `snap` is
-    /// true, or when `pick` is true picks a sprite there. True when a sprite
-    /// now follows the mouse.
-    unsafe fn press(&mut self, view: *const u8, point: (i32, i32), layer: usize, pick: bool, snap: bool) -> bool {
+    /// Places the brush at `point`, on the grid when `snap` is true, or when
+    /// `pick` is true picks a sprite there. True when a sprite now follows
+    /// the mouse.
+    unsafe fn press(&mut self, view: *const u8, point: (i32, i32), pick: bool, snap: bool) -> bool {
         self.nudging = false;
         invalidate(self.selected_rect());
         self.selected = None;
@@ -379,7 +408,7 @@ impl Mapper {
             return false;
         }
         if pick {
-            self.selected = self.pick(point, layer);
+            self.selected = self.pick(point);
             let Some((x, y, ..)) = self.selected_rect() else { return false };
             self.drag = Some(Drag { index: self.selected.unwrap(), grab: (point.0 - x, point.1 - y), moved: false });
             invalidate(self.selected_rect());
@@ -392,7 +421,7 @@ impl Mapper {
             return false;
         };
         let (x, y) = place_at(point.0, point.1, snap);
-        let sprite = Sprite { layer: layer as u8, x, y, width: brush.width, height: brush.height, tiles: brush.tiles };
+        let sprite = Sprite { x, y, width: brush.width, height: brush.height, tiles: brush.tiles };
         let rect = sprite.rect();
         let map = self.map();
         map.change();
@@ -400,25 +429,34 @@ impl Mapper {
         let index = map.sprites.len() - 1;
         self.selected = Some(index);
         self.drag = Some(Drag { index, grab: (point.0 - x, point.1 - y), moved: true });
-        invalidate(self.ghost);
+        invalidate(self.ghost.as_ref().map(Sprite::rect));
         invalidate(Some(rect));
         mark_modified();
         true
     }
 
-    /// The topmost sprite of `layer` with a visible pixel at `point`.
-    fn pick(&mut self, point: (i32, i32), layer: usize) -> Option<usize> {
+    /// The sprite with the topmost visible pixel at `point`, of the layers
+    /// shown.
+    fn pick(&mut self, point: (i32, i32)) -> Option<usize> {
         let map = self.maps.get(&self.map_id)?;
-        for (i, s) in map.sprites.iter().enumerate().rev().filter(|(_, s)| s.layer as usize == layer) {
-            let (_, _, width, height) = s.rect();
-            let (x, y) = (point.0 - s.x, point.1 - s.y);
-            if x < 0 || y < 0 || x >= width || y >= height {
-                continue;
-            }
-            let image = self.tileset.image(s.width, s.height, &s.tiles);
-            let pixels = image.at_zoom(0);
-            if pixels.data[y as usize * pixels.width + x as usize] >> 24 != 0 {
-                return Some(i);
+        let order = draw_order(&map.sprites);
+        for layer in [1, 0].into_iter().filter(|&l| self.shown[l]) {
+            for &i in order.iter().rev() {
+                let s = &map.sprites[i];
+                let (_, _, width, height) = s.rect();
+                let (x, y) = (point.0 - s.x, point.1 - s.y);
+                if x < 0 || y < 0 || x >= width || y >= height {
+                    continue;
+                }
+                let tiles = &self.tileset.split(&s.tiles)[layer];
+                if tiles.iter().flatten().all(|&id| id == 0) {
+                    continue;
+                }
+                let image = self.tileset.image(s.width, s.height, tiles);
+                let pixels = image.at_zoom(0);
+                if pixels.data[y as usize * pixels.width + x as usize] >> 24 != 0 {
+                    return Some(i);
+                }
             }
         }
         None
@@ -520,15 +558,17 @@ unsafe fn to_map(hwnd: HWND, view: *const u8, lparam: isize) -> Option<(i32, i32
     Some(((x * T).div_euclid(tile), (y * T).div_euclid(tile)))
 }
 
-/// Repaints `rect` of the map view.
+/// Repaints the cells under `rect` of the map view. Whole cells, because
+/// the passage shown in a cell depends on the tiles over it.
 unsafe fn invalidate(rect: Option<Rect>) {
     let (hwnd, view) = (VIEW_HWND.load(Relaxed) as HWND, VIEW.load(Relaxed) as *const u8);
     let (Some((x, y, w, h)), false, false) = (rect, hwnd.is_null(), view.is_null()) else { return };
     let Some(tile) = tile_size(view) else { return };
     let (sx, sy) = (GetScrollPos(hwnd, SB_HORZ), GetScrollPos(hwnd, SB_VERT));
-    let to_client = |v: i32, scroll: i32, round_up: i32| (v * tile + round_up * (T - 1)).div_euclid(T) - scroll;
+    // Map pixels to client pixels, on cell edges.
+    let cell = |v: i32, round_up: i32| (v + round_up * (T - 1)).div_euclid(T) * tile;
     // One pixel more on each side, for the selection's outline.
-    let rect = RECT { left: to_client(x, sx, 0) - 1, top: to_client(y, sy, 0) - 1, right: to_client(x + w, sx, 1) + 1, bottom: to_client(y + h, sy, 1) + 1 };
+    let rect = RECT { left: cell(x, 0) - sx - 1, top: cell(y, 0) - sy - 1, right: cell(x + w, 1) - sx + 1, bottom: cell(y + h, 1) - sy + 1 };
     InvalidateRect(hwnd, &rect, 0);
 }
 
@@ -556,9 +596,9 @@ fn show_notice() {
 fn load(map_id: i32) -> MapSprites {
     let text = crate::ruby::get_string(&sprites::load_expr(map_id)).unwrap_or_else(|| "!Ruby gave no answer".into());
     match sprites::parse(&text) {
-        Ok(list) => {
-            crate::log!("map {map_id}: {} sprites", list.len());
-            MapSprites::new(list)
+        Ok(map) => {
+            crate::log!("map {map_id}: {} sprites", map.sprites.len());
+            map
         }
         Err(error) => {
             crate::log!("map {map_id}: could not read {}: {error}", sprites::file(map_id));
@@ -569,17 +609,29 @@ fn load(map_id: i32) -> MapSprites {
     }
 }
 
-/// Saves every map whose sprites changed since the last save.
+/// Saves every map read since the project opened whose sprites changed
+/// since the last save, or whose tileset changed in a way that changes their
+/// images (see sprites::signature).
 fn save_all() {
-    let ids: Vec<i32> = with(|m| m.maps.iter().filter(|(_, s)| s.dirty && s.error.is_none()).map(|(&id, _)| id).collect());
+    let maps: Vec<(i32, Vec<Sprite>, bool, Option<String>)> =
+        with(|m| m.maps.iter().filter(|(_, s)| s.error.is_none()).map(|(&id, s)| (id, s.sprites.clone(), s.dirty, s.signature.clone())).collect());
     let mut errors = Vec::new();
-    for id in ids {
-        let Some(list) = with(|m| m.maps.get(&id).map(|s| s.sprites.clone())) else { continue };
+    for (id, list, dirty, stored) in maps {
+        if !dirty && stored.is_none() {
+            // No sprites and no file.
+            continue;
+        }
         let started = unsafe { GetTickCount() };
-        match save_map(id, &list) {
-            Ok(()) => {
+        match save_map(id, &list, dirty, stored.as_deref()) {
+            Ok(None) => {}
+            Ok(Some(signature)) => {
                 crate::log!("map {id}: saved {} sprites in {} ms", list.len(), unsafe { GetTickCount() }.wrapping_sub(started));
-                with(|m| m.maps.get_mut(&id).map(|s| s.dirty = false));
+                with(|m| {
+                    if let Some(s) = m.maps.get_mut(&id) {
+                        s.dirty = false;
+                        s.signature = Some(signature);
+                    }
+                });
             }
             Err(error) => {
                 crate::log!("map {id}: could not save the sprites: {error}");
@@ -593,8 +645,10 @@ fn save_all() {
 }
 
 /// Draws map `id`'s layers to images, puts their fog blocks in the map's
-/// note, and saves the map and the sprites' file.
-fn save_map(id: i32, list: &[Sprite]) -> Result<(), String> {
+/// note, and saves the map and the sprites' file, unless the sprites are not
+/// `dirty` and the file's `stored` signature is still right. The new
+/// signature when it saved.
+fn save_map(id: i32, list: &[Sprite], dirty: bool, stored: Option<&str>) -> Result<Option<String>, String> {
     let ruby = |code: &str| -> Result<String, String> {
         let answer = crate::ruby::get_string(code).ok_or("Ruby gave no answer")?;
         match answer.strip_prefix('!') {
@@ -603,30 +657,40 @@ fn save_map(id: i32, list: &[Sprite]) -> Result<(), String> {
         }
     };
     let info = ruby(&format!(
-        "begin; m = $parallax_mapper_map = ($data_maps[{id}] || load_data(sprintf('Data/Map%03d.rvdata2', {id}))); [m.width, m.height, $data_tilesets[m.tileset_id].tileset_names.join('|')].join(','); rescue Exception => e; '!' + e.message.to_s; end"
+        "begin; m = $parallax_mapper_map = ($data_maps[{id}] || load_data(sprintf('Data/Map%03d.rvdata2', {id}))); t = $data_tilesets[m.tileset_id]; [m.width, m.height, t.flags._dump(0).unpack('H*')[0], t.tileset_names.join('|')].join(','); rescue Exception => e; '!' + e.message.to_s; end"
     ))?;
-    let mut parts = info.splitn(3, ',');
+    let mut parts = info.splitn(4, ',');
     let mut number = || parts.next().and_then(|v| v.parse::<usize>().ok()).filter(|&v| v > 0).ok_or(format!("the map's size is {info:?}"));
     let (width, height) = (number()?, number()?);
+    let flags = parts.next().and_then(Table::from_hex).ok_or("could not read the tileset's flags")?.data;
     let names: Vec<String> = parts.next().unwrap_or_default().split('|').map(String::from).collect();
+    let signature = sprites::signature(list, &names, &flags);
+    if !dirty && stored == Some(signature.as_str()) {
+        crate::log!("map {id}: sprites and tileset unchanged");
+        return Ok(None);
+    }
     let mut tileset = Tileset::default();
+    tileset.flags = flags.clone();
     tileset.set_names(&names);
+    let split: Vec<_> = list.iter().map(|s| tileset.split(&s.tiles)).collect();
+    let order = draw_order(list);
     let mut layers = Vec::new();
-    // Images of layers with no sprites left, deleted once the note no
-    // longer names them.
+    // Images of layers with no tiles left, deleted once the note no longer
+    // names them.
     let mut emptied = Vec::new();
     for layer in 0..LAYERS.len() {
         let path = Path::new(FOGS).join(format!("{}.png", fog_name(id, layer)));
-        let mut sprites = list.iter().filter(|s| s.layer as usize == layer).peekable();
-        if sprites.peek().is_none() {
+        let drawn: Vec<usize> = order.iter().copied().filter(|&i| split[i][layer].iter().flatten().any(|&id| id != 0)).collect();
+        if drawn.is_empty() {
             if path.exists() {
                 emptied.push(path);
             }
             continue;
         }
         let mut pixels = Pixels::new(width * TILE, height * TILE);
-        for s in sprites {
-            let image = tileset.image(s.width, s.height, &s.tiles);
+        for i in drawn {
+            let s = &list[i];
+            let image = tileset.image(s.width, s.height, &split[i][layer]);
             let src = image.at_zoom(0);
             pixels.draw(s.x as i64, s.y as i64, src, 0, 0, src.width, src.height);
         }
@@ -646,19 +710,21 @@ fn save_map(id: i32, list: &[Sprite]) -> Result<(), String> {
             )
         })
         .collect();
+    let all: Vec<&Sprite> = list.iter().collect();
+    let cells = passage::cells_table(&passage::cells(&all, &flags, width, height), width, height);
     // The note loses the blocks of the last save and gets the new ones at
     // its end, with ids after the other fogs'.
     let ours = format!(r#"(?:\r?\n)?<fog effect>(?:[^<]|<[^\/])*?name: *"Parallax{id:03}_(?:Below|Above)"(?:[^<]|<[^\/])*<\/fog effect>"#);
     ruby(&format!(
         r#"begin; m = $parallax_mapper_map; n = m.note.to_s.gsub(/{ours}/i, ''); top = n.scan(/<fog effect>((?:[^<]|<[^\/])*)<\/fog effect>/i).map {{ |b| b[0][/id: *(\d+)/i, 1].to_i }}.max || 0; b = [{blocks}]; unless b.empty?; n += "\r\n" unless n.empty? || n.end_with?("\n"); n += b.join("\r\n"); end; m.note = n; save_data(m, sprintf('Data/Map%03d.rvdata2', {id})); {save}; 'ok'; rescue Exception => e; '!' + e.message.to_s; ensure; $parallax_mapper_map = nil; end"#,
         blocks = blocks.join(", "),
-        save = sprites::save_code(id, list),
+        save = sprites::save_code(id, list, &signature, cells.as_ref()),
     ))?;
     for path in emptied {
         std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        crate::log!("map {id}: deleted {}, its layer has no sprites", path.display());
+        crate::log!("map {id}: deleted {}, its layer has no tiles", path.display());
     }
-    Ok(())
+    Ok(Some(signature))
 }
 
 #[cfg(test)]
