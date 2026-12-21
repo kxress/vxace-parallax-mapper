@@ -3,7 +3,7 @@
 // of painting tiles. Each map has two layers of sprites, below and above
 // the player. Saving the project draws each layer to one image in
 // Graphics/Fogs and adds a fog block for it to the map's note, for Victor
-// Engine's Fog and Overlay script.
+// Engine's Fog and Overlay script. A layer with no sprites has neither.
 //
 // In the mode, on the map view:
 // - a click places the brush with its top left tile centered on the mouse,
@@ -612,9 +612,16 @@ fn save_map(id: i32, list: &[Sprite]) -> Result<(), String> {
     let mut tileset = Tileset::default();
     tileset.set_names(&names);
     let mut layers = Vec::new();
+    // Images of layers with no sprites left, deleted once the note no
+    // longer names them.
+    let mut emptied = Vec::new();
     for layer in 0..LAYERS.len() {
+        let path = Path::new(FOGS).join(format!("{}.png", fog_name(id, layer)));
         let mut sprites = list.iter().filter(|s| s.layer as usize == layer).peekable();
         if sprites.peek().is_none() {
+            if path.exists() {
+                emptied.push(path);
+            }
             continue;
         }
         let mut pixels = Pixels::new(width * TILE, height * TILE);
@@ -624,7 +631,6 @@ fn save_map(id: i32, list: &[Sprite]) -> Result<(), String> {
             pixels.draw(s.x as i64, s.y as i64, src, 0, 0, src.width, src.height);
         }
         std::fs::create_dir_all(FOGS).map_err(|e| format!("{FOGS}: {e}"))?;
-        let path = Path::new(FOGS).join(format!("{}.png", fog_name(id, layer)));
         pixels.save(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         layers.push(layer);
     }
@@ -648,6 +654,10 @@ fn save_map(id: i32, list: &[Sprite]) -> Result<(), String> {
         blocks = blocks.join(", "),
         save = sprites::save_code(id, list),
     ))?;
+    for path in emptied {
+        std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        crate::log!("map {id}: deleted {}, its layer has no sprites", path.display());
+    }
     Ok(())
 }
 
