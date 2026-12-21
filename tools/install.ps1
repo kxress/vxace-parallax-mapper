@@ -6,7 +6,7 @@
 #   install.ps1 -Source <editor folder>    copies from another editor folder
 param(
     [string]$Source,
-    [string]$Target = (Join-Path $env:LOCALAPPDATA 'Programs\RPGVXAce Parallax'),
+    [string]$Target = (Join-Path $env:LOCALAPPDATA 'Programs\RPGVXAce Parallax Mapper'),
     [string]$Dll,
     [switch]$NoShortcut
 )
@@ -35,7 +35,7 @@ if (-not $Dll) {
     $Dll = Join-Path $PSScriptRoot 'RGSS301.dll'
     if (-not (Test-Path $Dll)) {
         # Running from the repository, after cargo build --release.
-        $Dll = Join-Path $PSScriptRoot '..\target\i686-pc-windows-msvc\release\vxace_editor_parallax.dll'
+        $Dll = Join-Path $PSScriptRoot '..\target\i686-pc-windows-msvc\release\vxace_parallax_mapper.dll'
     }
 }
 $Dll = (Resolve-Path $Dll).Path
@@ -63,9 +63,9 @@ Write-Output "Installed $proxy"
 
 if (-not $NoShortcut) {
     $programs = [Environment]::GetFolderPath('Programs')
-    $link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $programs 'RPG Maker VX Ace (Parallax).lnk'))
+    $link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $programs 'RPG Maker VX Ace (Parallax Mapper).lnk'))
     $link.TargetPath = Join-Path $Target 'RPGVXAce.exe'
     $link.WorkingDirectory = $Target
     $link.Save()
-    Write-Output "Added 'RPG Maker VX Ace (Parallax)' to the Start menu"
+    Write-Output "Added 'RPG Maker VX Ace (Parallax Mapper)' to the Start menu"
 }

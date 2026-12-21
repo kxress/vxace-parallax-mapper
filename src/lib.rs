@@ -53,7 +53,7 @@ pub fn orig_module() -> HMODULE {
         return cached as HMODULE;
     }
     let dir = own_dir();
-    log::open(&dir.join("vxace-editor-parallax.log"));
+    log::open(&dir.join("vxace-parallax-mapper.log"));
     let orig = unsafe { LoadLibraryW(wide(&dir.join("RGSS301_orig.dll").to_string_lossy()).as_ptr()) };
     crate::log!("loaded RGSS301_orig.dll at {:x}", orig as usize);
     ORIG_MODULE.store(orig as usize, Ordering::SeqCst);

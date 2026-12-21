@@ -1,12 +1,12 @@
-# VX Ace Editor Parallax
+# VX Ace Parallax Mapper
 
-Shows parallax layers in the RPG Maker VX Ace map editor, so you can place tiles against what the player will see in game.
+Parallax mapping inside the RPG Maker VX Ace map editor: pick tiles in the tileset palette and place them on the map as freely positioned images, which the editor saves as Victor Engine fog layers.
 
-It reads the fog layers that Victor Engine's Fog and Overlay script defines in each map's note. It draws their images from the project's `Graphics/Fogs` over the map's tiles, under the grid, events and cursor.
+Work in progress. It starts from [vxace-editor-parallax](https://github.com/kxress/vxace-editor-parallax), which shows the fog layers of a map note in the editor, and everything below describes that part.
 
 ## Install
 
-1. Download `vxace-editor-parallax.zip` from [Releases](../../releases/latest) and extract it.
+1. Download `vxace-parallax-mapper.zip` from [Releases](../../releases/latest) and extract it.
 2. Run `install.cmd`.
 
 The installer copies the Steam editor to `%LOCALAPPDATA%\Programs\RPGVXAce Parallax`, adds the DLL to that copy, and adds **RPG Maker VX Ace (Parallax)** to the Start menu. It never changes the Steam install.

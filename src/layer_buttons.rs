@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering::Relaxed};
 /// The toolbar's control ID, AFX_IDW_TOOLBAR.
 const TOOLBAR_ID: i32 = 59392;
 const TOOLBAR_CLASS: &str = "BCGPToolBar:";
-const CLASS_NAME: &str = "VxAceEditorParallaxButtons";
+const CLASS_NAME: &str = "VxAceParallaxMapperButtons";
 const TIPS: [&str; 2] = ["Layers below the player (F2)", "Layers above the player (F3)"];
 
 // The layout copies the toolbar's, in its client area: the buttons start

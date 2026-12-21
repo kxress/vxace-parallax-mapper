@@ -1,4 +1,4 @@
-// Appends lines to vxace-editor-parallax.log next to the DLL.
+// Appends lines to vxace-parallax-mapper.log next to the DLL.
 
 use std::fs::File;
 use std::io::Write;
