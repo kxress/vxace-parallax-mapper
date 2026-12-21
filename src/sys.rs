@@ -176,6 +176,10 @@ pub const VK_F4: usize = 0x73;
 pub const VK_BACK: usize = 0x08;
 pub const VK_SHIFT: usize = 0x10;
 pub const VK_CONTROL: usize = 0x11;
+/// Mouse message wParam flags.
+pub const MK_RBUTTON: usize = 0x2;
+pub const MK_SHIFT: usize = 0x4;
+pub const MK_CONTROL: usize = 0x8;
 pub const VK_ESCAPE: usize = 0x1b;
 pub const VK_LEFT: usize = 0x25;
 pub const VK_UP: usize = 0x26;

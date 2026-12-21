@@ -203,7 +203,7 @@ pub fn after_eval(code: &[u8]) {
 }
 
 unsafe extern "system" fn view_proc(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> isize {
-    match catch_unwind(AssertUnwindSafe(|| on_view_message(hwnd, msg, lparam))) {
+    match catch_unwind(AssertUnwindSafe(|| on_view_message(hwnd, msg, wparam, lparam))) {
         Ok(Some(result)) => result,
         _ => CallWindowProcW(ORIG_PROC.load(Relaxed), hwnd, msg, wparam, lparam),
     }
@@ -211,7 +211,7 @@ unsafe extern "system" fn view_proc(hwnd: HWND, msg: u32, wparam: usize, lparam:
 
 /// Handles a message of the map view's window. None lets the editor handle
 /// it.
-unsafe fn on_view_message(hwnd: HWND, msg: u32, lparam: isize) -> Option<isize> {
+unsafe fn on_view_message(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> Option<isize> {
     let view = VIEW.load(Relaxed) as *const u8;
     if view.is_null() {
         return None;
@@ -221,7 +221,11 @@ unsafe fn on_view_message(hwnd: HWND, msg: u32, lparam: isize) -> Option<isize> 
     match msg {
         WM_MOUSEMOVE => {
             let point = to_map(hwnd, view, lparam)?;
-            with(|m| m.mouse_move(hwnd, point)).then_some(0)
+            let dragging = with(|m| m.mouse_move(hwnd, point, wparam & MK_SHIFT != 0));
+            // In the mode the brush under the mouse takes the place of the
+            // editor's grid cursor. A right drag still copies map tiles to
+            // the palette's brush.
+            (dragging || (mode().is_some() && wparam & MK_RBUTTON == 0)).then_some(0)
         }
         WM_MOUSELEAVE => {
             with(|m| {
@@ -235,7 +239,7 @@ unsafe fn on_view_message(hwnd: HWND, msg: u32, lparam: isize) -> Option<isize> 
             let layer = mode()?;
             SetFocus(hwnd);
             let point = to_map(hwnd, view, lparam)?;
-            if with(|m| m.press(view, point, layer)) {
+            if with(|m| m.press(view, point, layer, wparam & MK_CONTROL != 0, wparam & MK_SHIFT != 0)) {
                 SetCapture(hwnd);
             }
             show_notice();
@@ -324,8 +328,9 @@ impl Mapper {
         (items, outlines.into_iter().collect())
     }
 
-    /// Follows the mouse at `point`. True while it drags a sprite.
-    unsafe fn mouse_move(&mut self, hwnd: HWND, point: (i32, i32)) -> bool {
+    /// Follows the mouse at `point`, snapping a dragged sprite to the grid
+    /// when `snap` is true. True while it drags a sprite.
+    unsafe fn mouse_move(&mut self, hwnd: HWND, point: (i32, i32), snap: bool) -> bool {
         if !self.tracking {
             let mut track = TRACKMOUSEEVENT { size: core::mem::size_of::<TRACKMOUSEEVENT>() as u32, flags: TME_LEAVE, hwnd, hover_time: 0 };
             self.tracking = TrackMouseEvent(&mut track) != 0;
@@ -338,7 +343,7 @@ impl Mapper {
             return false;
         };
         let (mut x, mut y) = (point.0 - drag.grab.0, point.1 - drag.grab.1);
-        if key_down(VK_SHIFT) {
+        if snap {
             (x, y) = (round_to_tile(x), round_to_tile(y));
         }
         let Some(map) = self.maps.get_mut(&self.map_id) else { return true };
@@ -359,9 +364,10 @@ impl Mapper {
         true
     }
 
-    /// Places the brush at `point` on `layer`, or with Ctrl picks a sprite
-    /// there. True when a sprite now follows the mouse.
-    unsafe fn press(&mut self, view: *const u8, point: (i32, i32), layer: usize) -> bool {
+    /// Places the brush at `point` on `layer`, on the grid when `snap` is
+    /// true, or when `pick` is true picks a sprite there. True when a sprite
+    /// now follows the mouse.
+    unsafe fn press(&mut self, view: *const u8, point: (i32, i32), layer: usize, pick: bool, snap: bool) -> bool {
         self.nudging = false;
         invalidate(self.selected_rect());
         self.selected = None;
@@ -372,7 +378,7 @@ impl Mapper {
             self.notice = Some(format!("The parallax sprites of this map could not be read, so it cannot change.\n\n{}: {error}", sprites::file(self.map_id)));
             return false;
         }
-        if key_down(VK_CONTROL) {
+        if pick {
             self.selected = self.pick(point, layer);
             let Some((x, y, ..)) = self.selected_rect() else { return false };
             self.drag = Some(Drag { index: self.selected.unwrap(), grab: (point.0 - x, point.1 - y), moved: false });
@@ -385,7 +391,7 @@ impl Mapper {
             MessageBeep(MB_ICONWARNING);
             return false;
         };
-        let (x, y) = place_at(point.0, point.1, key_down(VK_SHIFT));
+        let (x, y) = place_at(point.0, point.1, snap);
         let sprite = Sprite { layer: layer as u8, x, y, width: brush.width, height: brush.height, tiles: brush.tiles };
         let rect = sprite.rect();
         let map = self.map();

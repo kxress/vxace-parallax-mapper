@@ -3,6 +3,7 @@
 
 use crate::patch;
 use crate::tileset::Tile;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 /// The map view's document.
 const VIEW_DOCUMENT: usize = 0x54;
@@ -19,6 +20,8 @@ const BRUSH_MAX: usize = 500;
 const REGION_MODE: usize = 0x17489c;
 /// In the brush, the tile is left as it is on this layer.
 const KEEP: u16 = 0xffff;
+
+static MISSING_LOGGED: AtomicBool = AtomicBool::new(false);
 
 pub struct Brush {
     pub width: usize,
@@ -49,6 +52,7 @@ unsafe fn palette(view: *const u8) -> Option<*const u8> {
         return None;
     }
     let mut node = *(document.add(DOCUMENT_VIEWS) as *const *const usize);
+    let mut seen = Vec::new();
     for _ in 0..64 {
         if node.is_null() {
             break;
@@ -57,7 +61,11 @@ unsafe fn palette(view: *const u8) -> Option<*const u8> {
         if !other.is_null() && *other == vtable {
             return Some(other as *const u8);
         }
+        seen.push(if other.is_null() { 0 } else { *other });
         node = *node as *const usize;
+    }
+    if !MISSING_LOGGED.swap(true, Relaxed) {
+        crate::log!("no tile palette among the document's views; their vtables: {seen:x?}, looked for {vtable:x}");
     }
     None
 }
