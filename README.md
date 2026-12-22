@@ -92,7 +92,12 @@ Saving a map whose objects changed replaces these blocks and images. It also rep
 
 ## Passage in game
 
-The images only show the tiles. In a map with the tag, each save also gives region 19 to the cells the objects block. Region 19 is `BLOCK` in Neon Black's CP Terrain Tags script, which stops the player there. When a cell is free again, the next save gives it back the region it had before. `Data/Parallax013.rvdata2` keeps those regions. Region 19 that you painted by hand stays.
+The images only show the tiles. In a map with the tag, each save also gives region 19 to the cells the objects block. Region 19 is `BLOCK` in Neon Black's CP Terrain Tags script, which stops the player there. Regions change when you save, not while you move objects. When a cell is free again, the next save gives it back the region it had. `Data/Parallax013.rvdata2` keeps those regions.
+
+If you paint regions in the map:
+
+- Paint another region over a 19 that the mapper set, and your region stays. That cell doesn't block, even with an object on it. The bar shows how many such cells there are. **Block again** makes the next save block them, and keeps your region for when they are free.
+- Region 19 that you painted by hand stays.
 
 In a map without the tag, the mapper never changes a region.
 
@@ -106,7 +111,7 @@ Placed tiles never open a cell that the map's own tiles block. Their other setti
 
 Passage comes from the tileset chosen in the map's Map Properties. Two tilesets can share an image and have different settings. If placed tiles ignore the star or the X, check that you set them in that tileset.
 
-**Blocked**, on the bar, shows in red the cells that the objects block, and those that the tiles you are placing would.
+**Blocked**, on the bar, shows in red the cells that the objects block, and those that the tiles you are placing would. A thin red outline marks a cell where you painted another region.
 
 A change to the tileset reaches the regions of a map when you open that map and save. If you resize or shift a map in Map Properties, the placed tiles don't move with it.
 

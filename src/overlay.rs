@@ -39,6 +39,16 @@ const NOTE_INTERVAL: u32 = 500;
 const OUTLINE: i32 = 2;
 const HOVERED_COLOR: u32 = 0xff2f_86f6;
 const GROUP_COLOR: u32 = 0xffef_8b34;
+/// What the passage view shows of a cell.
+#[derive(Clone, Copy, PartialEq)]
+enum Passage {
+    /// The mapper's tiles do not block it.
+    Free,
+    Blocked,
+    /// They would, but the user painted a region there.
+    PaintedOver,
+}
+
 /// How strongly the passage view tints, from 0 to 255, a blocked cell and
 /// the frame around it.
 const BLOCKED_TINT: u8 = 110;
@@ -183,9 +193,8 @@ struct Paint {
     outlines: Vec<Outline>,
     /// A closed line through these map pixels, the lasso being drawn.
     lasso: Vec<(i32, i32)>,
-    /// The map's width in cells and whether the mapper's tiles block each
-    /// cell, when the passage view is on.
-    passage: Option<(usize, Vec<bool>)>,
+    /// The map's width in cells and its cells, when the passage view is on.
+    passage: Option<(usize, Vec<Passage>)>,
 }
 
 thread_local! {
@@ -300,7 +309,7 @@ unsafe fn prepare(view: *mut u8) -> Option<Paint> {
     let (lower, upper) = shown();
     STATE.with(|state| {
         let mut state = state.try_borrow_mut().ok()?;
-        state.refresh();
+        let read = state.refresh();
         let tagged = state.map_id > 0 && crate::mapper::uses_mapper(&state.note);
         crate::mapper::set_tagged(tagged);
         let passage = tagged && SHOW_PASSAGE.load(Relaxed);
@@ -321,7 +330,19 @@ unsafe fn prepare(view: *mut u8) -> Option<Paint> {
         items.sort_by_key(|i| i.depth);
         // After items, which finds the brush under the mouse.
         let (width, height) = (state.map_size.0.max(0) as usize, state.map_size.1.max(0) as usize);
-        let passage = passage.then(|| (width, crate::mapper::blocked(state.map_id, &state.flags, width, height)));
+        if read && tagged {
+            crate::mapper::read_regions(state.map_id, &state.flags, width, height);
+        }
+        let passage = passage.then(|| {
+            let blocked = crate::mapper::blocked(state.map_id, &state.flags, width, height);
+            let mut cells: Vec<Passage> = blocked.into_iter().map(|b| if b { Passage::Blocked } else { Passage::Free }).collect();
+            for [x, y] in crate::mapper::painted_over() {
+                if let Some(cell) = cells.get_mut(y * width + x).filter(|c| **c == Passage::Blocked) {
+                    *cell = Passage::PaintedOver;
+                }
+            }
+            (width, cells)
+        });
         let shows = !items.is_empty() || !outlines.is_empty() || !lasso.is_empty() || passage.is_some();
         shows.then_some(Paint { map_size: state.map_size, items, outlines, lasso, passage })
     })
@@ -417,18 +438,21 @@ impl Paint {
                 blend(dst, src, item.opacity, item.blend);
             }
         }
-        let blocked = self.passage.as_ref().is_some_and(|(columns, cells)| {
+        let passage = self.passage.as_ref().map_or(Passage::Free, |(columns, cells)| {
             let (x, y) = (x.max(0) as usize, y.max(0) as usize);
-            x < *columns && cells.get(y * columns + x) == Some(&true)
+            cells.get(y * columns + x).copied().filter(|_| x < *columns).unwrap_or(Passage::Free)
         });
-        if blocked {
-            let thick = (tile / 8).max(1);
+        if passage != Passage::Free {
+            let painted = passage == Passage::PaintedOver;
+            let thick = if painted { 1 } else { (tile / 8).max(1) };
             let (inside, frame) = (tint(BLOCKED_COLOR, BLOCKED_TINT), tint(BLOCKED_COLOR, FRAME_TINT));
             for map_y in top..bottom {
                 for map_x in left..right {
                     let (from_left, from_top) = (map_x - left, map_y - top);
                     let edge = from_left < thick || from_top < thick || from_left >= tile - thick || from_top >= tile - thick;
-                    blend(core::slice::from_raw_parts_mut(at(map_x, map_y), 1), &[if edge { frame } else { inside }], 255, 0);
+                    if edge || !painted {
+                        blend(core::slice::from_raw_parts_mut(at(map_x, map_y), 1), &[if edge { frame } else { inside }], 255, 0);
+                    }
                 }
             }
         }
@@ -476,11 +500,13 @@ impl Paint {
 }
 
 impl State {
-    fn refresh(&mut self) {
+    /// Reads the open map's note, size and tileset from the editor, unless it
+    /// did a moment ago. True when it read them.
+    fn refresh(&mut self) -> bool {
         let map_id = crate::ruby::get_int("($data_system.edit_map_id.to_i rescue 0)").unwrap_or(0);
         let now = unsafe { GetTickCount() };
         if map_id == self.map_id && self.read_at.is_some_and(|t| now.wrapping_sub(t) < NOTE_INTERVAL) {
-            return;
+            return false;
         }
         if self.read_at.is_none() {
             crate::log!("project folder: {:?}", std::env::current_dir());
@@ -529,6 +555,7 @@ impl State {
             crate::log!("map {map_id} ({width}x{height}): layers {names:?}");
         }
         self.layers = layers;
+        true
     }
 
     /// Loads Graphics/Fogs/<name>.png from the project folder, again when

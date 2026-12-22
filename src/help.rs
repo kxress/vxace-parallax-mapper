@@ -58,7 +58,7 @@ const RIGHT: &[Row] = &[
 const NOTES: &[(Icon, &str)] = &[
     (Icon::Above, "Tiles with the star in the tileset's passage settings go above the player, and the others below. Tiles with the X block."),
     (Icon::Delete, "The selected tiles have some you don't want? Turn on the button beside the palette's E tab and click them in the palette."),
-    (Icon::Blocked, "Blocked cells become region 19 in the map, which stops the player there."),
+    (Icon::Blocked, "Blocked cells become region 19, which stops the player. If you paint another region over one of them, it doesn't block."),
 ];
 
 /// Draws `rows` with their left at `x`, from `y` down. Returns where they

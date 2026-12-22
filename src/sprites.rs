@@ -2,25 +2,29 @@
 // Data/ParallaxNNN.rvdata2, which Ruby reads and writes with Marshal like
 // the editor's own data:
 //
-//   {'version' => 6, 'signature' => '5f0c…', 'sprites' => [{'x' => 40,
+//   {'version' => 7, 'signature' => '5f0c…', 'sprites' => [{'x' => 40,
 //     'y' => 8, 'width' => 2, 'height' => 1, 'group' => 0,
-//     'tiles' => [[0, 0, 5], [0, 0, 6]]}], 'regions' => {[1, 0] => 3}}
+//     'tiles' => [[0, 0, 5], [0, 0, 6]]}], 'regions' => {[1, 0] => 3},
+//     'painted' => [[2, 0]]}
 //
 // x and y are the top left corner in map pixels. `group` is 0, or a number
 // the sprite shares with the others of its group. `tiles` holds the map
 // layer 0 to 2 tile IDs of each tile, row by row. The signature tells
 // whether the tileset changed since the save, see `signature`. `regions`
 // has the map cells that the mapper gave the blocking region, each with the
-// region it had before, see mapper::mark_regions. It is nil until then.
+// region it had before, and `painted` the ones where the user painted over
+// it, see regions.rs.
 //
+// Version 6 files have no `painted`, and can have nil for `regions`.
 // Files of versions 3 to 5 have tables for a game script in place of
 // `regions`. Version 2 files have no groups. Version 1 files also had a
 // `layer` for each sprite, which is now read from the tileset's flags.
 
 use crate::passage::is_blocked;
+use crate::regions::Marks;
 use crate::tileset::{is_star, placeable, Tile, TILE};
 
-const VERSION: i32 = 6;
+const VERSION: i32 = 7;
 /// How many changes undo keeps per map.
 const UNDO_LIMIT: usize = 200;
 
@@ -68,6 +72,10 @@ pub struct MapSprites {
     /// The cells the sprites block, as [x, y], as of the last save in this
     /// session, for as long as `signature` holds.
     pub blocked: Option<Vec<[usize; 2]>>,
+    /// What the mapper did to the map's regions.
+    pub marks: Marks,
+    /// `marks` as they are in the map's file.
+    pub saved_marks: Marks,
     /// Why the map's file could not be read. Changes are refused then, so
     /// that a save cannot replace the file with only the new sprites.
     pub error: Option<String>,
@@ -152,17 +160,19 @@ pub fn signature(sprites: &[Sprite], names: &[String], flags: &[u16]) -> String 
 }
 
 /// A Ruby expression whose value is `parse`'s input for map `map_id`: the
-/// signature and the sprites as text, or "!" and the error.
+/// signature, the sprites and the marks as text, or "!" and the error.
 pub fn load_expr(map_id: i32) -> String {
     format!(
-        "begin; f = '{}'; if File.exist?(f); d = load_data(f); d['signature'].to_s + '/' + d['sprites'].map {{ |s| ([s['x'], s['y'], s['width'], s['height'], s['group'].to_i] + s['tiles'].flatten).join(',') }}.join(';'); else; ''; end; rescue Exception => e; '!' + e.message.to_s; end",
+        "begin; f = '{}'; if File.exist?(f); d = load_data(f); d['signature'].to_s + '/' + d['sprites'].map {{ |s| ([s['x'], s['y'], s['width'], s['height'], s['group'].to_i] + s['tiles'].flatten).join(',') }}.join(';') + '/' + (d['regions'] || {{}}).map {{ |c, r| (c + [r]).join(',') }}.join(';') + '/' + (d['painted'] || []).map {{ |c| c.join(',') }}.join(';'); else; ''; end; rescue Exception => e; '!' + e.message.to_s; end",
         file(map_id)
     )
 }
 
 /// Reads the text of `load_expr`: the signature, a slash, then each sprite
 /// as its x, y, width, height, group and tile IDs, separated by commas, with
-/// sprites separated by semicolons. Empty when there is no file.
+/// sprites separated by semicolons. After another slash comes each marked
+/// cell with the region it had, and after one more each cell painted over.
+/// Empty when there is no file.
 pub fn parse(text: &str) -> Result<MapSprites, String> {
     if let Some(error) = text.strip_prefix('!') {
         return Err(error.to_string());
@@ -170,7 +180,22 @@ pub fn parse(text: &str) -> Result<MapSprites, String> {
     if text.is_empty() {
         return Ok(MapSprites::default());
     }
-    let (signature, list) = text.split_once('/').ok_or("no signature")?;
+    let (signature, rest) = text.split_once('/').ok_or("no signature")?;
+    let mut parts = rest.split('/');
+    let list = parts.next().unwrap_or_default();
+    let mut cells = || -> Result<Vec<Vec<i32>>, String> {
+        let part = parts.next().unwrap_or_default().split(';').filter(|c| !c.is_empty());
+        part.map(|c| c.split(',').map(|n| n.parse().map_err(|e| format!("{c:?}: {e}"))).collect()).collect()
+    };
+    let mut marks = Marks::default();
+    for cell in cells()? {
+        let [x, y, region] = cell[..] else { return Err(format!("{cell:?}: not a cell and a region")) };
+        marks.original.insert([x as usize, y as usize], region);
+    }
+    for cell in cells()? {
+        let [x, y] = cell[..] else { return Err(format!("{cell:?}: not a cell")) };
+        marks.painted.insert([x as usize, y as usize]);
+    }
     let sprites = list
         .split(';')
         .filter(|s| !s.is_empty())
@@ -187,12 +212,12 @@ pub fn parse(text: &str) -> Result<MapSprites, String> {
             Ok(Sprite { x: *x, y: *y, width, height, group: *group as u32, tiles })
         })
         .collect::<Result<_, _>>()?;
-    Ok(MapSprites { sprites, signature: Some(signature.to_string()), ..Default::default() })
+    Ok(MapSprites { sprites, signature: Some(signature.to_string()), saved_marks: marks.clone(), marks, ..Default::default() })
 }
 
-/// Ruby code that saves `sprites` as map `map_id`'s file, with `signature`.
-/// It keeps the file's regions.
-pub fn save_code(map_id: i32, sprites: &[Sprite], signature: &str) -> String {
+/// Ruby code that saves `sprites` as map `map_id`'s file, with `signature`
+/// and `marks`.
+pub fn save_code(map_id: i32, sprites: &[Sprite], signature: &str, marks: &Marks) -> String {
     let sprites: Vec<String> = sprites
         .iter()
         .map(|s| {
@@ -200,10 +225,13 @@ pub fn save_code(map_id: i32, sprites: &[Sprite], signature: &str) -> String {
             format!("{{'x'=>{},'y'=>{},'width'=>{},'height'=>{},'group'=>{},'tiles'=>[{}]}}", s.x, s.y, s.width, s.height, s.group, tiles.join(","))
         })
         .collect();
-    let file = file(map_id);
+    let regions: Vec<String> = marks.original.iter().map(|(cell, region)| format!("{cell:?}=>{region}")).collect();
+    let painted: Vec<_> = marks.painted.iter().collect();
     format!(
-        "save_data({{'version'=>{VERSION},'signature'=>'{signature}','sprites'=>[{}],'regions'=>(File.exist?('{file}') ? load_data('{file}')['regions'] : nil)}}, '{file}')",
-        sprites.join(",")
+        "save_data({{'version'=>{VERSION},'signature'=>'{signature}','sprites'=>[{}],'regions'=>{{{}}},'painted'=>{painted:?}}}, '{}')",
+        sprites.join(","),
+        regions.join(","),
+        file(map_id)
     )
 }
 
@@ -230,10 +258,13 @@ mod tests {
 
     #[test]
     fn save_code_writes_the_documented_hash() {
+        let marks = Marks { original: [([1, 0], 3), ([4, 2], 19)].into(), painted: [[2, 0]].into() };
         assert_eq!(
-            save_code(7, &[Sprite { group: 2, ..sprite(40) }], "ab"),
-            "save_data({'version'=>6,'signature'=>'ab','sprites'=>[{'x'=>40,'y'=>-3,'width'=>2,'height'=>1,'group'=>2,'tiles'=>[[0,0,5],[1536,0,6]]}],'regions'=>(File.exist?('Data/Parallax007.rvdata2') ? load_data('Data/Parallax007.rvdata2')['regions'] : nil)}, 'Data/Parallax007.rvdata2')"
+            save_code(7, &[Sprite { group: 2, ..sprite(40) }], "ab", &marks),
+            "save_data({'version'=>7,'signature'=>'ab','sprites'=>[{'x'=>40,'y'=>-3,'width'=>2,'height'=>1,'group'=>2,'tiles'=>[[0,0,5],[1536,0,6]]}],'regions'=>{[1, 0]=>3,[4, 2]=>19},'painted'=>[[2, 0]]}, 'Data/Parallax007.rvdata2')"
         );
+        assert_eq!(parse("ab//1,0,3;4,2,19/2,0").unwrap().marks, marks);
+        assert!(parse("ab//1,0/").is_err());
     }
 
     #[test]

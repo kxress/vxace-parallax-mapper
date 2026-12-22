@@ -20,6 +20,7 @@ mod palette;
 mod palette_view;
 mod passage;
 mod patch;
+mod regions;
 mod ruby;
 mod sprites;
 mod strip;

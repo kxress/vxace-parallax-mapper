@@ -23,6 +23,7 @@ const MARGIN: i32 = 6;
 /// The frame the editor draws around the map view, from the outside in.
 const FRAME_COLORS: [u32; 2] = [0x8698a8, 0xffffff];
 const FRAME: i32 = FRAME_COLORS.len() as i32;
+const LINK_COLOR: u32 = 0x1a5fb4;
 /// The space around the line between two groups of buttons.
 const GAP: i32 = 5;
 const ICON: i32 = 16;
@@ -42,6 +43,7 @@ pub enum Command {
     Blocked,
     Help,
     More,
+    BlockAgain,
 }
 
 struct Item {
@@ -80,7 +82,7 @@ const GROUPS: [&[Item]; 6] = [
     &[
         item(Command::Below, Icon::Below, "Below", 1, "Show layers below the player (F2)"),
         item(Command::Above, Icon::Above, "Above", 1, "Show layers above the player (F3)\nTiles with the star in the tileset go there."),
-        item(Command::Blocked, Icon::Blocked, "Blocked", 1, "Show blocked cells (B)\nThe cells the objects block in game, by the X in the tileset."),
+        item(Command::Blocked, Icon::Blocked, "Blocked", 1, "Show blocked cells (B)\nThe cells the objects block in game, by the X in the tileset.\nA thin red outline marks a cell where you painted another region, so it doesn't block."),
     ],
     &[
         item(Command::Help, Icon::Help, "Help", 1, "How to use the parallax mapper"),
@@ -222,6 +224,22 @@ fn hint(s: &Status) -> (String, Vec<&'static str>) {
     }
 }
 
+/// The note at the right end of the hint row: its text, where that starts,
+/// and the left and width of the link after it.
+fn note(width: i32, s: &Status, text_width: impl Fn(&str) -> i32) -> Option<(String, i32, i32, i32)> {
+    let text = match s.painted_over {
+        0 => return None,
+        1 => "1 cell doesn't block because you painted another region there".to_string(),
+        n => format!("{n} cells don't block because you painted another region there"),
+    };
+    let link = width - MARGIN - 2 - text_width(BLOCK_AGAIN);
+    Some((text.clone(), link - 8 - text_width(&text), link, text_width(BLOCK_AGAIN)))
+}
+
+const BLOCK_AGAIN: &str = "Block again";
+/// The link's place among the buttons, for HOVER and PRESSED.
+const LINK: i32 = 1000;
+
 fn render(width: i32, s: &Status, hover: Option<Command>, pressed: Option<Command>) -> Canvas {
     let mut c = Canvas::new(width, HEIGHT);
     c.gradient(0, 0, width, ROW, 0xe9f2ff, 0xc3dbfb);
@@ -268,7 +286,19 @@ fn render(width: i32, s: &Status, hover: Option<Command>, pressed: Option<Comman
         }
     }
     let middle = ROW + HINT_ROW / 2 - 1;
-    let end = width - MARGIN - 2;
+    let mut end = width - MARGIN - 2;
+    if let Some((text, x, link, w)) = note(width, s, |t| c.text_width(t, Font::Normal)) {
+        // The link stays when the text has no space.
+        end = link - 12;
+        if x > MARGIN + 220 {
+            c.text(x, middle, &text, Font::Normal, 0x8f4a12);
+            end = x - 12;
+        }
+        c.text(link, middle, BLOCK_AGAIN, Font::Normal, LINK_COLOR);
+        if hover == Some(Command::BlockAgain) {
+            c.fill(link, middle + 7, w, 1, LINK_COLOR);
+        }
+    }
     let (title, hints) = hint(s);
     let mut x = c.text(MARGIN + 4, middle, &title, Font::Bold, ui::TEXT) + 12;
     for hint in hints {
@@ -414,6 +444,11 @@ fn framed(inner: &Canvas) -> Canvas {
 
 fn button_at(hwnd: HWND, lparam: isize) -> i32 {
     let (x, y) = (lparam as i16 as i32 - FRAME, (lparam >> 16) as i16 as i32 - FRAME);
+    if y >= ROW {
+        let c = Canvas::new(1, 1);
+        let link = note(inner_width(hwnd), &mapper::status(), |t| c.text_width(t, Font::Normal));
+        return if link.is_some_and(|(_, _, left, w)| (left..left + w).contains(&x)) { LINK } else { -1 };
+    }
     if !(BUTTON_TOP..BUTTON_TOP + BUTTON_H).contains(&y) {
         return -1;
     }
@@ -431,7 +466,10 @@ unsafe fn handle(hwnd: HWND, msg: u32, lparam: isize) -> Option<isize> {
             let mut ps: PAINTSTRUCT = core::mem::zeroed();
             let dc = BeginPaint(hwnd, &mut ps);
             let l = current_layout(hwnd);
-            let command = |state: &AtomicI32| l.buttons.get(state.load(Relaxed) as usize).map(|b| b.item.command);
+            let command = |state: &AtomicI32| match state.load(Relaxed) {
+                LINK => Some(Command::BlockAgain),
+                i => l.buttons.get(i as usize).map(|b| b.item.command),
+            };
             framed(&render(inner_width(hwnd), &mapper::status(), command(&HOVER), command(&PRESSED))).show(dc);
             EndPaint(hwnd, &ps);
         }
@@ -464,7 +502,9 @@ unsafe fn handle(hwnd: HWND, msg: u32, lparam: isize) -> Option<isize> {
             if button >= 0 {
                 ReleaseCapture();
                 InvalidateRect(hwnd, core::ptr::null(), 0);
-                if button_at(hwnd, lparam) == button {
+                if button == LINK && button_at(hwnd, lparam) == LINK {
+                    run(hwnd, Command::BlockAgain, 0);
+                } else if button_at(hwnd, lparam) == button {
                     let l = current_layout(hwnd);
                     let b = &l.buttons[button as usize];
                     if enabled(b.item.command, &mapper::status()) {
@@ -492,6 +532,7 @@ unsafe fn run(hwnd: HWND, command: Command, x: i32) {
         Command::Below => overlay::show(!overlay::shown().0, overlay::shown().1),
         Command::Above => overlay::show(overlay::shown().0, !overlay::shown().1),
         Command::Blocked => overlay::toggle_blocked(),
+        Command::BlockAgain => mapper::block_again(),
         Command::Help => crate::help::show(GetAncestor(hwnd, GA_ROOT)),
         Command::More => {
             let mut corner = POINT { x: x + FRAME, y: BUTTON_TOP + BUTTON_H + FRAME };
@@ -565,13 +606,22 @@ mod tests {
         assert!(!all(&group).contains("[Ctrl+G]") && all(&group).contains("ungroup"));
     }
 
+    #[test]
+    fn the_note_tells_how_many_cells_were_painted_over() {
+        let s = |painted_over| Status { painted_over, ..Default::default() };
+        assert!(note(900, &s(0), text_width).is_none());
+        let (text, x, link, w) = note(900, &s(2), text_width).unwrap();
+        assert!(text.starts_with("2 cells don't block") && x + text_width(&text) < link && link + w <= 900);
+        assert!(note(900, &s(1), text_width).unwrap().0.starts_with("1 cell doesn't"));
+    }
+
     /// cargo test preview_bar -- --ignored
     #[test]
     #[ignore]
     fn preview_bar() {
-        let base = Status { shown: (true, true), ..Default::default() };
+        let base = Status { shown: (true, true), painted_over: 5, ..Default::default() };
         let placing = Status { tool: Tool::Place, brush: Brush::Tiles(3, 5), can_undo: true, ..base.clone() };
-        let group = Status { tool: Tool::Select, selected: 3, groups: 1, whole_group: true, can_undo: true, blocked: true, ..base.clone() };
+        let group = Status { painted_over: 0, tool: Tool::Select, selected: 3, groups: 1, whole_group: true, can_undo: true, blocked: true, ..base.clone() };
         let two = Status { groups: 0, whole_group: false, selected: 2, snap: true, tool: Tool::Lasso, ..group.clone() };
         for (i, (width, status, hover)) in [
             (1636, base, None),

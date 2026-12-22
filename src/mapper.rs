@@ -32,12 +32,13 @@
 use crate::fog_image::Pixels;
 use crate::overlay::{self, Item, Outline, OutlineKind};
 use crate::palette;
+use crate::regions::{self, Cell, Marks};
 use crate::passage::{self, Table};
 use crate::sprites::{self, draw_order, MapSprites, Sprite};
 use crate::sys::*;
 use crate::tileset::{Tile, Tileset, TILE};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
@@ -61,7 +62,7 @@ const T: i32 = TILE as i32;
 const TAG: &str = "<integrated parallax>";
 /// The region that blocks the player in game: BLOCK in Neon Black's CP
 /// Terrain Tags script.
-const BLOCK_REGION: i32 = 19;
+const BLOCK_REGION: i32 = regions::BLOCK;
 const KEY_A: usize = 0x41;
 const KEY_B: usize = 0x42;
 const KEY_G: usize = 0x47;
@@ -177,6 +178,9 @@ struct Mapper {
     hovered: Option<usize>,
     /// The brush under the mouse, as the last paint drew it.
     ghost: Option<Sprite>,
+    /// The blocked cells of the current map where the user painted another
+    /// region, as of the last `read_regions`.
+    painted_over: BTreeSet<Cell>,
     /// The layers the last paint showed, below and above the player.
     shown: [bool; 2],
     /// The arrows moved the selected sprite since the last other change, so
@@ -239,6 +243,9 @@ pub struct Status {
     /// The layers shown, below and above the player.
     pub shown: (bool, bool),
     pub blocked: bool,
+    /// How many cells the sprites cover with an X but do not block, because
+    /// the user painted a region there.
+    pub painted_over: usize,
 }
 
 impl Status {
@@ -714,6 +721,7 @@ impl Mapper {
         status.whole_group = groups.len() == 1 && groups[0] != 0;
         status.groups = groups.iter().filter(|&&g| g != 0).count();
         (status.can_undo, status.can_redo) = (map.can_undo(), map.can_redo());
+        status.painted_over = self.painted_over.len();
         match &self.drag {
             Some(Drag::Move { anchor, moved: true, .. }) => status.moving = map.sprites.get(*anchor).map(|s| (s.x, s.y)),
             Some(Drag::Area { .. }) => status.selecting = true,
@@ -837,6 +845,7 @@ impl Mapper {
         if map_id != self.map_id {
             self.map_id = map_id;
             self.selected.clear();
+            self.painted_over.clear();
             self.hovered = None;
             self.drag = None;
             self.nudging = false;
@@ -1365,22 +1374,24 @@ fn load(map_id: i32) -> MapSprites {
 /// images or regions (see sprites::signature). Maps with the tag get their
 /// regions checked in any case.
 fn save_all() {
-    let maps: Vec<(i32, Vec<Sprite>, Option<Saved>, bool)> = with(|m| {
+    let maps: Vec<(i32, Vec<Sprite>, Option<Saved>, bool, Marks)> = with(|m| {
         let saved = |s: &MapSprites| Some(Saved { signature: s.signature.clone()?, blocked: s.blocked.clone() });
-        m.maps.iter().filter(|(_, s)| s.error.is_none()).map(|(&id, s)| (id, s.sprites.clone(), saved(s), s.dirty)).collect()
+        m.maps.iter().filter(|(_, s)| s.error.is_none()).map(|(&id, s)| (id, s.sprites.clone(), saved(s), s.dirty, s.marks.clone())).collect()
     });
     let mut errors = Vec::new();
-    for (id, list, saved, dirty) in maps {
+    for (id, list, saved, dirty, mut marks) in maps {
         if !dirty && saved.is_none() {
             // No sprites and no file.
             continue;
         }
-        match save_map(id, &list, saved.filter(|_| !dirty)) {
+        match save_map(id, &list, saved.filter(|_| !dirty), &mut marks) {
             Ok(saved) => with(|m| {
                 if let Some(s) = m.maps.get_mut(&id) {
                     s.dirty = false;
                     s.signature = Some(saved.signature);
                     s.blocked = saved.blocked;
+                    s.saved_marks = marks.clone();
+                    s.marks = marks;
                 }
             }),
             Err(error) => {
@@ -1398,7 +1409,7 @@ fn save_all() {
 struct Saved {
     signature: String,
     /// See MapSprites::blocked.
-    blocked: Option<Vec<[usize; 2]>>,
+    blocked: Option<Vec<Cell>>,
 }
 
 /// Runs `code`, whose value is a string that starts with "!" for an error.
@@ -1413,8 +1424,8 @@ fn run_ruby(code: &str) -> Result<String, String> {
 /// Saves map `id`'s sprites, `list`: their images, fog blocks and file when
 /// they or the tileset changed since `saved`, then the regions of the cells
 /// they block when the map has the tag. `saved` is None when the sprites
-/// changed.
-fn save_map(id: i32, list: &[Sprite], saved: Option<Saved>) -> Result<Saved, String> {
+/// changed. `marks` is what the mapper did to the map's regions.
+fn save_map(id: i32, list: &[Sprite], saved: Option<Saved>, marks: &mut Marks) -> Result<Saved, String> {
     let info = run_ruby(&format!(
         "begin; m = $data_maps[{id}] || load_data(sprintf('Data/Map%03d.rvdata2', {id})); t = $data_tilesets[m.tileset_id]; [m.width, m.height, m.note.to_s.downcase.include?('{TAG}') ? 1 : 0, t.flags._dump(0).unpack('H*')[0], t.tileset_names.join('|')].join(','); rescue Exception => e; '!' + e.message.to_s; end"
     ))?;
@@ -1433,22 +1444,24 @@ fn save_map(id: i32, list: &[Sprite], saved: Option<Saved>) -> Result<Saved, Str
         tileset.set_names(&names);
         if saved.is_none() {
             let started = unsafe { GetTickCount() };
-            save_images(id, list, &mut tileset, (width, height), &signature)?;
+            save_images(id, list, &mut tileset, (width, height), &signature, marks)?;
             crate::log!("map {id}: saved {} sprites in {} ms", list.len(), unsafe { GetTickCount() }.wrapping_sub(started));
         }
         let all: Vec<&Sprite> = list.iter().collect();
         let cells = passage::blocked(&all, &tileset.flags, width, height, |id| tileset.is_sparse(id));
-        blocked = Some((0..cells.len()).filter(|&i| cells[i]).map(|i| [i % width, i / width]).collect());
+        blocked = Some(cells_where(&cells, width).collect());
     }
     if let Some(blocked) = blocked.as_ref().filter(|_| tagged) {
-        mark_regions(id, blocked)?;
+        if mark_regions(id, blocked, marks)? {
+            run_ruby(&format!("begin; {}; 'ok'; rescue Exception => e; '!' + e.message.to_s; end", sprites::save_code(id, list, &signature, marks)))?;
+        }
     }
     Ok(Saved { signature, blocked })
 }
 
 /// Draws the layers of map `id`, `size` cells large, to images, puts their
 /// fog blocks in the map's note, and saves the map and the sprites' file.
-fn save_images(id: i32, list: &[Sprite], tileset: &mut Tileset, size: (usize, usize), signature: &str) -> Result<(), String> {
+fn save_images(id: i32, list: &[Sprite], tileset: &mut Tileset, size: (usize, usize), signature: &str, marks: &Marks) -> Result<(), String> {
     let split: Vec<_> = list.iter().map(|s| tileset.split(&s.tiles)).collect();
     let order = draw_order(list);
     let mut layers = Vec::new();
@@ -1493,7 +1506,7 @@ fn save_images(id: i32, list: &[Sprite], tileset: &mut Tileset, size: (usize, us
     run_ruby(&format!(
         r#"begin; m = $data_maps[{id}] || load_data(sprintf('Data/Map%03d.rvdata2', {id})); n = m.note.to_s.gsub(/{ours}/i, ''); top = n.scan(/<fog effect>((?:[^<]|<[^\/])*)<\/fog effect>/i).map {{ |b| b[0][/id: *(\d+)/i, 1].to_i }}.max || 0; b = [{blocks}]; unless b.empty?; n += "\r\n" unless n.empty? || n.end_with?("\n"); n += b.join("\r\n"); end; m.note = n; save_data(m, sprintf('Data/Map%03d.rvdata2', {id})); {save}; 'ok'; rescue Exception => e; '!' + e.message.to_s; end"#,
         blocks = blocks.join(", "),
-        save = sprites::save_code(id, list, signature),
+        save = sprites::save_code(id, list, signature, marks),
     ))?;
     for path in emptied {
         std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -1502,34 +1515,87 @@ fn save_images(id: i32, list: &[Sprite], tileset: &mut Tileset, size: (usize, us
     Ok(())
 }
 
-/// Gives the cells `blocked` of map `id` the region that blocks the player,
-/// and gives the cells it did so before and that are free now the region they
-/// had, which the sprites' file keeps. Regions set by hand stay, 19 too. The
-/// shadow in the low byte stays. The table changes in place, as the editor
-/// paints on it.
-fn mark_regions(id: i32, blocked: &[[usize; 2]]) -> Result<(), String> {
-    let changed = run_ruby(&regions_code(id, blocked))?;
-    if changed != "0/0" {
-        crate::log!("map {id}: region {BLOCK_REGION} set/cleared in {changed} cells");
+/// The cells of a map `width` cells wide that are true in `cells`, row by
+/// row.
+fn cells_where(cells: &[bool], width: usize) -> impl Iterator<Item = Cell> + '_ {
+    (0..cells.len()).filter(|&i| cells[i]).map(move |i| [i % width, i / width])
+}
+
+/// The code that reads map `id` into `m` and its Table into `t`.
+fn map_code(id: i32) -> String {
+    format!("m = $data_maps[{id}] || load_data('Data/Map{id:03}.rvdata2'); t = m.data")
+}
+
+/// The region of each of `cells` of map `id`. Cells off the map are left out.
+fn read_cells(id: i32, cells: &BTreeSet<Cell>) -> Result<HashMap<Cell, i32>, String> {
+    if cells.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let list: Vec<&Cell> = cells.iter().collect();
+    let code = format!("begin; {}; {list:?}.map {{ |x, y| (v = t[x, y, 3]) ? v >> 8 : -1 }}.join(','); rescue Exception => e; '!' + e.message.to_s; end", map_code(id));
+    let regions: Vec<i32> = run_ruby(&code)?.split(',').map(|r| r.parse().map_err(|_| format!("the regions of the map are {r:?}"))).collect::<Result<_, _>>()?;
+    Ok(cells.iter().copied().zip(regions).filter(|&(_, r)| r >= 0).collect())
+}
+
+/// Brings the regions of map `id` up to date with the cells `blocked`, see
+/// regions.rs. The shadow in the low byte stays. The Table changes in place,
+/// as the editor paints on it. True when `marks` changed.
+fn mark_regions(id: i32, blocked: &[Cell], marks: &mut Marks) -> Result<bool, String> {
+    let blocked: BTreeSet<Cell> = blocked.iter().copied().collect();
+    let regions = read_cells(id, &blocked.iter().copied().chain(marks.cells()).collect())?;
+    let before = with(|m| m.maps.get(&id).map(|s| s.saved_marks.clone())).unwrap_or_default();
+    let changes = marks.update(&blocked, |cell| regions.get(&cell).copied());
+    if !changes.is_empty() {
+        let list: Vec<[i32; 3]> = changes.iter().map(|&([x, y], region)| [x as i32, y as i32, region]).collect();
+        run_ruby(&format!(
+            "begin; {}; {list:?}.each {{ |x, y, r| t[x, y, 3] = r << 8 | t[x, y, 3] & 0xff }}; save_data(m, 'Data/Map{id:03}.rvdata2'); 'ok'; rescue Exception => e; '!' + e.message.to_s; end",
+            map_code(id)
+        ))?;
+        let set = changes.iter().filter(|c| c.1 == BLOCK_REGION).count();
+        crate::log!("map {id}: {set} cells got region {BLOCK_REGION}, {} got theirs back, {} are painted over", changes.len() - set, marks.painted.len());
         overlay::redraw();
     }
-    Ok(())
+    Ok(*marks != before)
 }
 
-/// The Ruby code of `mark_regions`. Its value is how many cells it set and
-/// cleared, separated by a slash.
-fn regions_code(id: i32, blocked: &[[usize; 2]]) -> String {
-    let (map, file) = (format!("Data/Map{id:03}.rvdata2"), sprites::file(id));
-    format!(
-        "begin; m = $data_maps[{id}] || load_data('{map}'); t = m.data; d = load_data('{file}'); old = d['regions'] || {{}}; now = {{}}; set = 0; cleared = 0; \
-         region = lambda {{ |c| t[c[0], c[1], 3] >> 8 }}; \
-         put = lambda {{ |c, r| t[c[0], c[1], 3] = r << 8 | t[c[0], c[1], 3] & 0xff }}; \
-         {blocked:?}.each {{ |c| r = region.call(c); now[c] = r == {BLOCK_REGION} && old.key?(c) ? old[c] : r; if r != {BLOCK_REGION}; put.call(c, {BLOCK_REGION}); set += 1; end }}; \
-         old.each {{ |c, r| next if now.key?(c) || c[0] >= t.xsize || c[1] >= t.ysize || r == {BLOCK_REGION} || region.call(c) != {BLOCK_REGION}; put.call(c, r); cleared += 1 }}; \
-         save_data(m, '{map}') if set + cleared > 0; if now != old; d['regions'] = now; save_data(d, '{file}'); end; \"#{{set}}/#{{cleared}}\"; rescue Exception => e; '!' + e.message.to_s; end"
-    )
+/// Finds where the user painted regions over blocked cells of map `id`, the
+/// open one. Call it now and then while the map shows.
+pub fn read_regions(id: i32, flags: &[u16], width: usize, height: usize) {
+    let Some((mut marks, blocked)) = with(|m| {
+        let map = m.maps.get(&id)?;
+        let all: Vec<&Sprite> = map.sprites.iter().collect();
+        let blocked = passage::blocked(&all, flags, width, height, |id| m.tileset.is_sparse(id));
+        Some((map.marks.clone(), cells_where(&blocked, width).collect::<BTreeSet<Cell>>()))
+    }) else {
+        return;
+    };
+    let Ok(regions) = read_cells(id, &marks.cells().collect()) else { return };
+    let region = |cell: Cell| regions.get(&cell).copied();
+    marks.forget_free(&blocked, region);
+    let painted_over = marks.painted_over(&blocked, region);
+    with(|m| {
+        if let Some(map) = m.maps.get_mut(&id) {
+            map.marks = marks;
+        }
+        m.painted_over = painted_over;
+    });
 }
 
+/// The blocked cells of the open map that do not block the player, because
+/// the user painted a region there.
+pub fn painted_over() -> BTreeSet<Cell> {
+    with(|m| m.painted_over.clone())
+}
+
+/// Has the next save block the cells that the user painted over.
+pub fn block_again() {
+    with(|m| {
+        let cells = std::mem::take(&mut m.painted_over);
+        m.map().marks.block_again(&cells);
+    });
+    mark_modified();
+    overlay::redraw();
+}
 
 #[cfg(test)]
 mod tests {
