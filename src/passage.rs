@@ -12,6 +12,9 @@
 // what shows through a sprite's tile is still there. So a passable tile that
 // covers less than half of its cell does not decide: a tree's empty corner
 // leaves the trunk or the wall under it blocked.
+//
+// A tile about halfway between two cells looks the same whichever its center
+// is in, so there a tile that blocks every direction blocks both.
 
 use crate::sprites::{draw_order, Sprite};
 use crate::tileset::{is_star, placeable, STAR, TILE};
@@ -23,6 +26,12 @@ pub const BLOCKED: u8 = 0xf;
 /// counter, damage floor and terrain tag. The others are for vehicles. The
 /// game script has the same number.
 const NOTICED: u16 = 0xf1ff;
+/// How far from halfway between two cells, in map pixels, a tile can be and
+/// still block both. Four on each side is a quarter of a cell.
+const NEAR_HALF: i32 = 4;
+/// Marks a tile ID in a cell that the tile's center is not in, but that the
+/// tile is about halfway into. The game script has the same number.
+const NEAR: u16 = 0x2000;
 
 /// An RGSS Table. Table#_dump writes the number of dimensions, the x, y and
 /// z sizes and the element count as 32-bit integers, then the elements as
@@ -64,27 +73,50 @@ impl Table {
 /// The sprites' tile IDs in each cell of a `width` by `height` map, row by
 /// row, topmost first: the tiles above the player before the ones below it,
 /// then sprites drawn later before the ones drawn earlier, then map layer 2
-/// before 1 and 0. `flags` are the tileset's.
-pub fn cells(sprites: &[&Sprite], flags: &[u16], width: usize, height: usize) -> Vec<Vec<u16>> {
+/// before 1 and 0. `flags` are the tileset's. With `near`, the tiles below
+/// the player that are about halfway into a cell are in it too, marked NEAR,
+/// before their own sprite's other tiles.
+pub fn cells(sprites: &[&Sprite], flags: &[u16], width: usize, height: usize, near: bool) -> Vec<Vec<u16>> {
     let mut cells = vec![Vec::new(); width * height];
     let order = draw_order(sprites.iter().copied());
     let t = TILE as i32;
-    for above in [true, false] {
-        for &i in order.iter().rev() {
-            let s = sprites[i];
-            for (n, tile) in s.tiles.iter().enumerate() {
-                let (col, row) = ((n % s.width) as i32, (n / s.width) as i32);
-                let x = (s.x + col * t + t / 2).div_euclid(t);
-                let y = (s.y + row * t + t / 2).div_euclid(t);
-                if x < 0 || y < 0 || x >= width as i32 || y >= height as i32 {
+    let mut add = |s: &Sprite, above: bool, near: bool| {
+        for (n, tile) in s.tiles.iter().enumerate() {
+            let (col, row) = ((n % s.width) as i32, (n / s.width) as i32);
+            let (columns, rows) = (cells_of(s.x + col * t), cells_of(s.y + row * t));
+            for (i, (x, y)) in rows.iter().flat_map(|&y| columns.iter().map(move |&x| (x, y))).enumerate() {
+                // The first is the one the tile's center is in.
+                if (i > 0) != near || x < 0 || y < 0 || x >= width as i32 || y >= height as i32 {
                     continue;
                 }
-                let cell = &mut cells[y as usize * width + x as usize];
-                cell.extend(tile.iter().rev().filter(|&&id| placeable(id) && is_star(flags, id) == above));
+                let ids = tile.iter().rev().filter(|&&id| placeable(id) && is_star(flags, id) == above);
+                cells[y as usize * width + x as usize].extend(ids.map(|&id| if near { id | NEAR } else { id }));
             }
         }
+    };
+    for &i in order.iter().rev() {
+        add(sprites[i], true, false);
+    }
+    for &i in order.iter().rev() {
+        if near {
+            add(sprites[i], false, true);
+        }
+        add(sprites[i], false, false);
     }
     cells
+}
+
+/// The columns or rows of a tile whose left or top edge is at `edge`: the
+/// one its center is in, then the other one when it is about halfway.
+fn cells_of(edge: i32) -> Vec<i32> {
+    let t = TILE as i32;
+    let (cell, into) = (edge.div_euclid(t), edge.rem_euclid(t));
+    let (own, other) = if into < t / 2 { (cell, cell + 1) } else { (cell + 1, cell) };
+    if (into - t / 2).abs() <= NEAR_HALF {
+        vec![own, other]
+    } else {
+        vec![own]
+    }
 }
 
 /// The cells as a table of the map's width and height and as deep as the
@@ -100,13 +132,15 @@ pub fn cells_table(cells: &[Vec<u16>], width: usize, height: usize) -> Option<Ta
     Some(table)
 }
 
-/// The directions the sprites' tiles in each of `cells` block in game.
+/// The directions the sprites' tiles in each of `cells`, with the near ones,
+/// block in game.
 /// None for a cell they leave to the map's tiles: one with no tile, or only
 /// tiles that do not decide. `flags` are the tileset's, and `sparse` tells
 /// whether a tile covers less than half of its cell.
 pub fn passage(cells: &[Vec<u16>], flags: &[u16], sparse: impl Fn(u16) -> bool) -> Vec<Option<u8>> {
     let flag = |id: u16| flags.get(id as usize).copied().unwrap_or(STAR);
-    let decides = |ids: &Vec<u16>| ids.iter().filter(|&&id| flag(id) & NOTICED != 0 || !sparse(id)).map(|&id| flag(id)).find(|f| f & STAR == 0);
+    let counts = |id: u16| if id & NEAR != 0 { flag(id & !NEAR) & BLOCKED as u16 == BLOCKED as u16 } else { flag(id) & NOTICED != 0 || !sparse(id) };
+    let decides = |ids: &Vec<u16>| ids.iter().filter(|&&id| counts(id)).map(|&id| flag(id & !NEAR)).find(|f| f & STAR == 0);
     cells.iter().map(|ids| decides(ids).map(|f| (f & BLOCKED as u16) as u8)).collect()
 }
 
@@ -146,7 +180,7 @@ mod tests {
     #[test]
     fn a_tile_counts_for_the_cell_its_center_is_in() {
         let flags = flags();
-        let at = |x, y| cells(&[&tree(x, y)], &flags, 3, 3);
+        let at = |x, y| cells(&[&tree(x, y)], &flags, 3, 3, false);
         assert_eq!(at(0, 0)[3], [18]);
         assert_eq!(at(15, 15)[3], [18]);
         assert_eq!(at(16, 0)[4], [18]);
@@ -163,7 +197,7 @@ mod tests {
         let front = tree(0, -32);
         // The tree's bottom edge is 32, the same as `back`'s; placed later,
         // it is on top.
-        let cells = cells(&[&back, &front], &flags, 1, 1);
+        let cells = cells(&[&back, &front], &flags, 1, 1, false);
         assert_eq!(cells[0], [18, 18, 30]);
         let table = cells_table(&cells, 1, 1).unwrap();
         assert_eq!(table.data, [18, 18, 30]);
@@ -177,6 +211,32 @@ mod tests {
         // a trunk under it decides.
         let cells = vec![vec![10], vec![], vec![2048], vec![10, 30, 18], vec![10, 18, 30]];
         assert_eq!(passage(&cells, &flags, |_| false), [None, None, Some(0), Some(0x1), Some(BLOCKED)]);
+    }
+
+    #[test]
+    fn a_blocked_tile_about_halfway_blocks_both_cells() {
+        let flags = flags();
+        // One row of 4 cells: which ones a sprite at `x` blocks.
+        let blocks = |tiles: &[u16], x: i32| {
+            let s = Sprite { x, y: 0, width: tiles.len(), height: 1, group: 0, tiles: tiles.iter().map(|&id| [0, 0, id]).collect() };
+            passage(&cells(&[&s], &flags, 4, 1, true), &flags, |_| false).iter().map(|p| p.map_or('.', |p| if p == 0 { 'o' } else { 'x' })).collect::<String>()
+        };
+        assert_eq!([11, 12, 15, 16, 20, 21].map(|x| blocks(&[18], x)), ["x...", "xx..", "xx..", "xx..", "xx..", ".x.."]);
+        // The trunk wins over the passable tiles beside it, which stay in
+        // the cell their center is in.
+        assert_eq!(blocks(&[40, 18, 40], 15), "oxx.");
+        assert_eq!(blocks(&[40, 18, 40], 16), ".xxo");
+        // A plank blocks only some directions, and a star tile none.
+        assert_eq!([blocks(&[30], 16), blocks(&[10], 16)], [".x..", "...."]);
+        assert_eq!(blocks(&[18], -16), "x...");
+    }
+
+    #[test]
+    fn a_blocked_tile_halfway_both_ways_blocks_four_cells() {
+        let flags = flags();
+        let s = Sprite { x: 14, y: 18, width: 1, height: 1, group: 0, tiles: vec![[0, 0, 18]] };
+        let blocked = passage(&cells(&[&s], &flags, 3, 3, true), &flags, |_| false);
+        assert_eq!((0..9).filter(|&i| blocked[i].is_some()).collect::<Vec<_>>(), [0, 1, 3, 4]);
     }
 
     #[test]

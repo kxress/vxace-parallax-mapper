@@ -80,6 +80,8 @@ The game decides a cell's passage by its topmost tile without the star. A cell w
 
 Placed tiles can overlap, so a passable tile that covers less than half of its cell doesn't decide, and the tile or map under it does. The empty corner of a tree leaves the trunk or the wall under it blocked. A tile that covers less than half of its cell still decides when it has a ladder, bush, counter, damage floor or terrain tag setting.
 
+A tile that blocks every direction and lies at most 4 pixels from halfway between two cells blocks both cells. Halfway on both axes, it blocks four cells. Tiles that block only some directions, and all other settings, such as bush, ladder or terrain tag, count only for the cell the tile's center is in. Shift+click places on the grid, which avoids this.
+
 The star and passage settings come from the tileset chosen in the map's Map Properties. Two tilesets can share an image and have different settings. If placed tiles ignore the star or the X, check that you set them in that tileset.
 
 The fourth toolbar button shows the passage of the placed tiles:
