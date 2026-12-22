@@ -116,7 +116,7 @@ A reference image shows over the map with every tool. Only the editor shows it. 
 3. The next button opens a box with six align icons, **Original size** and **Cover map**. Each icon aligns the image in one direction only, with an edge or the middle of the map, and the map view scrolls to show it. **Cover map** makes the image large enough for the whole map. It keeps its shape, so some of it can be outside. **Original size** puts it back at the top left corner at its own size.
 4. The last button starts moving and resizing on the map with the mouse: drag the image, or one of its corners to resize it. Press Esc or click **Done** on the toolbar to end it.
 
-The picture button, or the R key, shows and hides the images. In the strip, the small picture at the left is the selected image. It opens the list of images: choose one, or remove one with its red cross. The Del key removes the selected image.
+The picture button, or the R key, shows and hides the images. The first button of the strip has the picture and the name of the selected image. It opens the list of images: choose one, or remove one with its red cross. The Del key removes the selected image.
 
 A map can have more than one image. Each map remembers its own, in the project's `.references` folder, which holds copies. The dot keeps the folder out of what **Compress Game Data** packs.
 

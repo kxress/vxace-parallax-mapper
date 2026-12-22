@@ -28,7 +28,7 @@ const THUMB: (i32, i32) = (28, 18);
 const LINE_W: i32 = 9;
 /// The strip's controls, from the left, with their widths. None is a line.
 const STRIP: [Option<(Part, i32)>; 8] = [
-    Some((Part::Images, 46)),
+    Some((Part::Images, 146)),
     Some((Part::Add, 24)),
     None,
     Some((Part::Blend, 78)),
@@ -202,6 +202,16 @@ struct Image {
     image: Option<Arc<FogImage>>,
 }
 
+/// Draws the picture of `image` and its name, cut to fit in `area`.
+fn named(c: &mut Canvas, image: &Image, (x, y, w, h): Area) {
+    if let Some(picture) = &image.image {
+        thumbnail(c, picture, (x, y + (h - THUMB.1) / 2, THUMB.0, THUMB.1));
+    }
+    let left = THUMB.0 + 7;
+    let name = ui::fit(&image.name, w - left, |t| c.text_width(t, Font::Normal));
+    c.text(x + left, y + h / 2, &name, Font::Normal, if image.image.is_some() { ui::TEXT } else { ui::TEXT_OFF });
+}
+
 /// How the selected image shows, and which box is open.
 struct Look {
     selected: Option<usize>,
@@ -252,8 +262,8 @@ fn render(images: &[Image], look: &Look, hover: Option<Part>, pressed: Option<Pa
             }
             Part::Images => {
                 flat(&mut c, area, over, down);
-                if let Some(image) = look.selected.and_then(|i| images.get(i)?.image.as_ref()) {
-                    thumbnail(&mut c, image, (x + 3, y + (h - THUMB.1) / 2, THUMB.0, THUMB.1));
+                if let Some(image) = look.selected.and_then(|i| images.get(i)) {
+                    named(&mut c, image, (x + 3, y, w - 3 - 16, h));
                 }
                 icons::draw(&mut c, Icon::More, x + w - 15, icon_y, true);
             }
@@ -263,12 +273,7 @@ fn render(images: &[Image], look: &Look, hover: Option<Part>, pressed: Option<Pa
                     c.fill(x, y, w, h, edge);
                     c.fill(x + 1, y + 1, w - 2, h - 2, fill);
                 }
-                if let Some(image) = &images[i].image {
-                    thumbnail(&mut c, image, (x + 4, y + (h - THUMB.1) / 2, THUMB.0, THUMB.1));
-                }
-                let text_x = x + THUMB.0 + 12;
-                let name = ui::fit(&images[i].name, x + w - 28 - text_x, |t| c.text_width(t, Font::Normal));
-                c.text(text_x, middle, &name, Font::Normal, if images[i].image.is_some() { ui::TEXT } else { ui::TEXT_OFF });
+                named(&mut c, &images[i], (x + 4, y, w - 4 - 28, h));
             }
             Part::Remove(i) => {
                 if look.selected == Some(i) || over || hover == Some(Part::Image(i)) {
