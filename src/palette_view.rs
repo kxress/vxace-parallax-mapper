@@ -6,18 +6,20 @@
 // new selection has all its tiles. The tiles stay out after the button is
 // turned off.
 
-use crate::layer_buttons::{add_tips, mix_white, Canvas};
+use crate::layer_buttons::{add_tips, register};
+use crate::mapper::{self, Tool};
 use crate::palette::{self, LeftOut};
 use crate::patch;
 use crate::sys::*;
 use crate::tileset::TILE;
+use crate::ui::{mix, Canvas};
 use std::cell::RefCell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
 const TABS_CLASS: &str = "TilePalTab";
 const CLASS_NAME: &str = "VxAceParallaxMapperTilePicker";
-const TIP: &str = "Leave tiles out of the selection (click or drag over them)";
+const TIP: &str = "Leave tiles out\nTurn this on, then click or drag over selected tiles you don't want.\nClick one again to put it back.";
 const T: i32 = TILE as i32;
 
 // The button, in the tab row's client area. The tabs end at x 252 and the
@@ -30,7 +32,7 @@ const SIZE: i32 = 19;
 const BORDER: u32 = 0x5f7698;
 const FILL: [u32; 2] = [0x9dbccb, 0xdfe9f6];
 const CHECKED: [u32; 2] = [0xfed498, 0xfdb354];
-const HOVER_WHITE: u32 = 45;
+const HOVER_WHITE: f32 = 0.45;
 /// The icon, four tiles with one left out.
 const ICON: [&str; 13] = [
     "bbbbbb.bbbbbb",
@@ -70,6 +72,8 @@ static ORIG_PROC: AtomicUsize = AtomicUsize::new(0);
 /// The editor's imports, before install.
 static BEGIN_PAINT: AtomicUsize = AtomicUsize::new(0);
 static END_PAINT: AtomicUsize = AtomicUsize::new(0);
+/// The button's window.
+static BUTTON: AtomicUsize = AtomicUsize::new(0);
 static BUTTON_HOVER: AtomicBool = AtomicBool::new(false);
 
 type BeginPaintFn = unsafe extern "system" fn(HWND, *mut PAINTSTRUCT) -> HDC;
@@ -98,22 +102,7 @@ thread_local! {
 
 /// Registers the button's window class and takes over the editor's painting.
 pub unsafe fn install() {
-    let name = wide(CLASS_NAME);
-    let class = WNDCLASSW {
-        style: 0,
-        wnd_proc: button_proc,
-        cls_extra: 0,
-        wnd_extra: 0,
-        instance: crate::self_module(),
-        icon: core::ptr::null_mut(),
-        cursor: LoadCursorW(core::ptr::null_mut(), IDC_ARROW as *const u16),
-        background: core::ptr::null_mut(),
-        menu_name: core::ptr::null(),
-        class_name: name.as_ptr(),
-    };
-    if RegisterClassW(&class) == 0 {
-        crate::log!("could not register the tile picker button's window class");
-    }
+    register(CLASS_NAME, button_proc);
     // EndPaint first: without it, nothing would show the bitmap.
     let Some(end) = patch::hook_import("user32.dll", "EndPaint", end_paint as EndPaintFn as usize) else {
         crate::log!("the editor does not import EndPaint; left out tiles will not show");
@@ -174,8 +163,25 @@ unsafe fn add_button(palette: HWND) {
         crate::log!("could not add the tile picker button");
         return;
     }
+    BUTTON.store(button as usize, Relaxed);
     add_tips(button, &[(RECT { left: 0, top: 0, right: SIZE, bottom: SIZE }, TIP)]);
     crate::log!("tile picker button {:x} by palette {:x}", button as usize, palette as usize);
+}
+
+/// True when clicks on the palette leave tiles out.
+pub fn is_on() -> bool {
+    ON.load(Relaxed)
+}
+
+/// Shows the button, or hides it.
+pub fn show_button(on: bool) {
+    let button = BUTTON.load(Relaxed) as HWND;
+    if !button.is_null() {
+        unsafe { ShowWindow(button, if on { SW_SHOWNA } else { SW_HIDE }) };
+    }
+    if !on {
+        ON.store(false, Relaxed);
+    }
 }
 
 fn with<R: Default>(f: impl FnOnce(&mut State) -> R) -> R {
@@ -234,6 +240,11 @@ unsafe fn before(hwnd: HWND, palette: *const u8, msg: u32, lparam: isize) -> boo
 unsafe fn after(hwnd: HWND, palette: *const u8, msg: u32) {
     if [WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE].contains(&msg) {
         forget_replaced(hwnd, palette);
+        crate::strip::update(false);
+    }
+    if msg == WM_LBUTTONDOWN && mapper::mode() && mapper::tool() != Tool::Place {
+        // The user picks tiles to place them.
+        mapper::set_tool(Tool::Place);
     }
 }
 
@@ -371,6 +382,7 @@ unsafe fn on_button(hwnd: HWND, msg: u32) -> bool {
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             let on = !ON.fetch_xor(true, Relaxed);
             crate::log!("leave tiles out: {on}");
+            crate::strip::update(false);
         }
         WM_MOUSEMOVE => {
             if BUTTON_HOVER.swap(true, Relaxed) {
@@ -392,8 +404,8 @@ fn render(on: bool, hover: bool) -> Canvas {
     for y in 0..SIZE {
         for x in 0..SIZE {
             let edge = x == 0 || y == 0 || x == SIZE - 1 || y == SIZE - 1;
-            let fill = mix(top, bottom, y as u32, SIZE as u32 - 1);
-            canvas.put(x, y, if edge { BORDER } else { mix_white(fill, if hover { HOVER_WHITE } else { 0 }) });
+            let fill = mix(top, bottom, y as f32 / (SIZE - 1) as f32);
+            canvas.put(x, y, if edge { BORDER } else { mix(fill, 0xffffff, if hover { HOVER_WHITE } else { 0.0 }) });
         }
     }
     let inset = (SIZE - ICON.len() as i32) / 2;
@@ -408,10 +420,4 @@ fn render(on: bool, hover: bool) -> Canvas {
         }
     }
     canvas
-}
-
-/// The color `part` of `whole` of the way from `a` to `b`.
-fn mix(a: u32, b: u32, part: u32, whole: u32) -> u32 {
-    let channel = |shift: u32| (((a >> shift) & 0xff) * (whole - part) + ((b >> shift) & 0xff) * part) / whole << shift;
-    channel(16) | channel(8) | channel(0)
 }

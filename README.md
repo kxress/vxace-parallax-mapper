@@ -1,6 +1,6 @@
 # VX Ace Parallax Mapper
 
-Parallax mapping inside the RPG Maker VX Ace map editor. You pick tiles in the tileset palette and place them anywhere on the map, to the pixel. Saving the project draws them into images and adds those to the map as Victor Engine fog layers. In the maps you choose, it also marks the cells the placed tiles block with a region, which makes them block the player.
+Parallax mapping inside the RPG Maker VX Ace map editor. You pick tiles in the tileset palette and place them anywhere on the map, to the pixel. Saving the project draws them into images and adds those to the map as Victor Engine fog layers. It also marks the cells the placed tiles block with a region, which makes them block the player. You choose which maps use it; the others stay as they are.
 
 ## Install
 
@@ -21,42 +21,62 @@ The game needs Victor Engine's Basic Module and Fog and Overlay scripts to show 
 
 When you save a project, the editor copies its `RGSS301.dll` into the project's `System` folder, as it always does. The game can't run with the DLL from the release, so the DLL makes the editor copy `RGSS301_orig.dll` to `System/RGSS301.dll` instead.
 
+## Use the mapper in a map
+
+1. Open the map.
+2. Click **Use mapper...** on the toolbar. It asks first; click OK.
+
+That adds the tag `<integrated parallax>` to the map's note. The mapper changes only maps with the tag, so leave it out of maps you made without the mapper. **Stop using the mapper in this map...**, in the menu at the right end of the bar, takes the tag out again.
+
+A map with the tag has a bar over it. In the other maps, the toolbar has the two buttons that show and hide [the fog layers](#show-other-fog-layers), and **Use mapper...**.
+
+![The bar, with a group selected](docs/bar.png)
+
+The first row has the tools and commands. The second row says what the mouse and keys do at the moment. Point at a button to read what it does, or click **Help** for all of it on one page.
+
 ## Place tiles
 
 1. Select tiles in the tileset palette, as you would to paint them.
-2. Click the third toolbar button.
-3. Click the map. The tiles go where the mouse is, and follow it until you release the button.
-4. Save the project.
+2. Click the map. The tiles go where the mouse is, and follow it until you release the button.
+3. Save the project.
 
-While the button is on, the map view works like this:
+What one click places is an object. Four tools share the map view:
+
+| Tool | Key | A click on the map |
+|------|-----|--------------------|
+| Paint map | M | does what it does in the editor without the mapper |
+| Place | P | places the tiles selected in the palette |
+| Select | S | selects the object under the mouse; drag to move it, or drag from empty ground to select with a rectangle |
+| Lasso | L | drag to draw a line around the objects to select |
+
+Choosing one of the editor's own modes or drawing tools goes back to Paint map. Selecting tiles in the palette goes from Select or Lasso to Place.
 
 | Input | Does |
 |-------|------|
-| Click | places the selected tiles, their top left tile centered on the mouse |
-| Shift+click | places them on the grid |
-| Ctrl+click | picks the topmost placed tiles under the mouse, with the rest of their group; drag to move everything picked |
-| Ctrl+drag where no tiles are placed | picks the placed tiles inside a rectangle |
-| Alt+drag | picks the placed tiles inside the line you draw |
-| Shift at the start of a pick | adds to the pick instead of replacing it |
-| Ctrl+Shift+click on picked tiles | drops them from the pick, unless you drag |
-| Shift while dragging | keeps the moved tiles on the grid |
-| Arrows | move the picked tiles one pixel, or one tile with Shift |
-| Ctrl+G | groups the picked tiles |
-| Ctrl+Shift+G | takes the picked tiles out of their groups |
-| Delete | removes the picked tiles |
+| Shift+click | adds an object to the selection, or takes it out |
+| Ctrl+click, Alt+drag | select like Select and Lasso, with any tool |
+| Ctrl+A | selects all objects |
+| Right click | opens a menu for the selection; with Place, copies a map tile to the palette, as usual |
+| Arrows | move the selection one pixel, or one tile with Shift |
+| Ctrl+G, Ctrl+Shift+G | group the selection, ungroup it |
+| Delete | deletes the selection |
 | Ctrl+Z, Ctrl+Y | undo, redo |
-| Esc | drops the pick, or else turns the button off |
-| Right click | copies a map tile to the palette, as usual |
+| Esc | deselects, or else goes to Select |
+| G | turns Snap on or off |
+| Shift while placing or dragging | puts the tiles on the grid, or off it when Snap is on |
+| B | shows or hides the blocked cells |
+
+A blue outline shows what a click would select, and an orange frame goes around a group.
 
 To place an object that doesn't fill a rectangle, leave tiles out of the selection. Select the rectangle around the object, click the button to the right of the palette's E tab, then click or drag over the tiles you don't want. They turn dark, with a red X. Click one again to put it back. The tiles stay out after you turn the button off. While it is on, you can still select other tiles by starting outside the current selection. A new selection has all its tiles. The editor's own drawing tools skip the left out tiles too, and leave the map as it was there.
 
-Each block of tiles you place is a sprite. Tiles with the star in the tileset's passage settings go above the player, and the others below it, as when you paint them. So a tree whose top has the star and whose trunk doesn't is one sprite, with its top over the player and its trunk under. Where sprites overlap, the one whose bottom edge is lower on the map covers the other. With the same bottom edge, the one placed later is on top.
+Tiles with the star in the tileset's passage settings go above the player, and the others below it, as when you paint them. So a tree whose top has the star and whose trunk doesn't is one object, with its top over the player and its trunk under. Where objects overlap, the one whose bottom edge is lower on the map covers the other. With the same bottom edge, the one placed later is on top.
 
-A rectangle or a line picks the sprites whose middle is inside it. The middle is the center of the bounding box of the tiles a sprite shows; tiles on a layer hidden with the first or second toolbar button don't count. Releasing Alt after drawing a line doesn't open the editor's menu bar.
+A rectangle or a lasso selects the objects whose middle is inside it. The middle is the center of the bounding box of the tiles an object shows; tiles on a hidden layer don't count.
 
-A group is picked and moved as one. A rectangle or a line picks a group when the middle of all its tiles together is inside it. Ctrl+G puts the picked sprites in a new group, out of any group they were in. It needs two or more sprites that are not already all in one group. Groups are saved with the sprites; the game ignores them.
+A group is selected and moved as one. A rectangle or a lasso selects it when the middle of all its tiles together is inside. Grouping needs two or more objects that are not already all in one group, and takes them out of any group they were in. The game ignores groups.
 
-The sprites of map 13 are kept in `Data/Parallax013.rvdata2`. When you save the project, the editor also writes `Graphics/Fogs/Parallax013_Below.png` and `Graphics/Fogs/Parallax013_Above.png`, and adds a fog block for each image at the end of the map note:
+The objects of map 13 are kept in `Data/Parallax013.rvdata2`. When you save the project, the editor also writes `Graphics/Fogs/Parallax013_Below.png` and `Graphics/Fogs/Parallax013_Above.png`, and adds a fog block for each image at the end of the map note:
 
 ```
 <fog effect>
@@ -68,19 +88,13 @@ depth: 100
 </fog effect>
 ```
 
-Saving a map whose sprites changed replaces these blocks and images. It also replaces them after a change to the tileset's image names, or to the star or passage of a tile the sprites use. An edit to a tileset's image file doesn't count. To draw the layers again after one, move a sprite and move it back, then save. A layer with no tiles gets neither image nor block, and its old image is deleted. Edit the sprites in the editor, not the images or the blocks.
+Saving a map whose objects changed replaces these blocks and images. It also replaces them after a change to the tileset's image names, or to the star or passage of a tile the objects use. An edit to a tileset's image file doesn't count. To draw the layers again after one, move an object and move it back, then save. A layer with no tiles gets neither image nor block, and its old image is deleted. Edit the objects in the editor, not the images or the blocks.
 
 ## Passage in game
 
-The images only show the tiles. To make the placed tiles block the player in a map, add this tag to the map's note:
+The images only show the tiles. In a map with the tag, each save also gives region 19 to the cells the objects block. Region 19 is `BLOCK` in Neon Black's CP Terrain Tags script, which stops the player there. When a cell is free again, the next save gives it back the region it had before. `Data/Parallax013.rvdata2` keeps those regions. Region 19 that you painted by hand stays.
 
-```
-<integrated parallax>
-```
-
-Each time you save the project, the mapper then gives region 19 to the cells the placed tiles block. Region 19 is `BLOCK` in Neon Black's CP Terrain Tags script, which stops the player there. When a cell is free again, the next save gives it back the region it had before. `Data/Parallax013.rvdata2` keeps those regions. Region 19 that you painted by hand stays.
-
-The mapper never adds the tag, and never changes a region in a map without it. Leave it out of maps whose regions you already painted by hand.
+In a map without the tag, the mapper never changes a region.
 
 A placed tile blocks the cell its center is in, by its passage in the tileset:
 
@@ -92,7 +106,7 @@ Placed tiles never open a cell that the map's own tiles block. Their other setti
 
 Passage comes from the tileset chosen in the map's Map Properties. Two tilesets can share an image and have different settings. If placed tiles ignore the star or the X, check that you set them in that tileset.
 
-The fourth toolbar button shows in red the cells that the placed tiles block, and those that the tiles you are placing would. In a map without the tag, it shows no cells and gives a message.
+**Blocked**, on the bar, shows in red the cells that the objects block, and those that the tiles you are placing would.
 
 A change to the tileset reaches the regions of a map when you open that map and save. If you resize or shift a map in Map Properties, the placed tiles don't move with it.
 
@@ -112,11 +126,11 @@ depth: 100
 
 `name` is a PNG in `Graphics/Fogs`. Layers at depth 100 or less are below the player; deeper ones are above. Changes to the note or the images show up within a second.
 
-| Key | Toolbar button | Shows or hides |
-|-----|----------------|----------------|
-| F2  | first          | layers below the player |
-| F3  | second         | layers above the player |
-| F4  |                | all layers |
+| Key | Button | Shows or hides |
+|-----|--------|----------------|
+| F2  | first on the toolbar, or **Below** on the bar | layers below the player |
+| F3  | second on the toolbar, or **Above** on the bar | layers above the player |
+| F4  |        | all layers |
 
 ## Limits
 

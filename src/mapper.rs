@@ -10,25 +10,27 @@
 // <integrated parallax>, the save also gives the cells the sprites block
 // the region that blocks the player in game (see mark_regions).
 //
-// In the mode, on the map view:
-// - a click places the brush with its top left tile centered on the mouse,
-//   or with Shift held on the grid; the sprite follows the mouse until the
-//   button is released
-// - Ctrl+click selects the topmost sprite under the mouse and drags the
-//   selected sprites, again on the grid with Shift held. On a sprite already
-//   selected, it keeps the selection.
-// - Ctrl+drag from where no sprite is draws a rectangle, and Alt+drag a
-//   lasso, and selects the sprites whose middle is inside it
-// - Shift held at the click adds to the selection; Ctrl+Shift+click on a
-//   selected sprite deselects it, unless the mouse moves
-// - a group's sprites are selected and moved together; Ctrl+G groups the
-//   selected sprites, Ctrl+Shift+G ungroups them
-// - Delete removes the selected sprites, the arrows move them a pixel or,
-//   with Shift, a tile, Ctrl+Z undoes, Ctrl+Y redoes, and Esc deselects or
-//   leaves the mode.
+// Only maps whose note has the tag use the mapper. The user picks a tool in
+// the bar (strip.rs) or with a letter key. With Paint, the map view is the
+// editor's own. With the others:
+// - Place: a click places the brush with its top left tile centered on the
+//   mouse, or on the grid with Snap or Shift, not both; the sprite follows
+//   the mouse until the button is released
+// - Select: a click selects the topmost sprite under the mouse and its
+//   group, and drags the selected sprites; a drag from where no sprite is
+//   draws a rectangle, and selects the sprites whose middle is inside it
+// - Lasso: a drag draws a line, and selects the sprites inside it. On a
+//   selected sprite it drags the selection.
+// - Shift at the click adds to the selection, or takes a selected sprite out
+//   of it unless the mouse moves
+// - with any tool, Ctrl selects like Select and Alt like Lasso
+// - a group's sprites are selected and moved together
+// - a right click opens a menu for the selection, but with Place it copies a
+//   map tile to the palette, as in the editor
+// The keys are in `handle_key`.
 
 use crate::fog_image::Pixels;
-use crate::overlay::{self, Item, Outline};
+use crate::overlay::{self, Item, Outline, OutlineKind};
 use crate::palette;
 use crate::passage::{self, Table};
 use crate::sprites::{self, draw_order, MapSprites, Sprite};
@@ -60,16 +62,55 @@ const TAG: &str = "<integrated parallax>";
 /// The region that blocks the player in game: BLOCK in Neon Black's CP
 /// Terrain Tags script.
 const BLOCK_REGION: i32 = 19;
+const KEY_A: usize = 0x41;
+const KEY_B: usize = 0x42;
 const KEY_G: usize = 0x47;
+const KEY_L: usize = 0x4c;
+const KEY_M: usize = 0x4d;
+const KEY_P: usize = 0x50;
+const KEY_S: usize = 0x53;
 const KEY_Y: usize = 0x59;
 const KEY_Z: usize = 0x5a;
 /// The lasso gets a point each time the mouse moves this many map pixels.
 const LASSO_STEP: i32 = 4;
+/// How far outside its sprites a group's frame is, in map pixels.
+const GROUP_MARGIN: i32 = 4;
+/// Asks the map view's window to show or hide the bar. That does not happen
+/// while the view paints, which is when the map turns out to be another.
+const WM_LAYOUT: u32 = WM_APP + 0x2b1;
+/// The editor's commands: Edit > Undo and Delete, Mode > Map, and the range
+/// of the Mode and Draw menus.
+const EDITOR_UNDO: usize = 57643;
+const EDITOR_DELETE: usize = 57632;
+const EDITOR_MAP_MODE: usize = 6012;
+const EDITOR_MODES: core::ops::RangeInclusive<usize> = 6012..=6025;
 /// How far past a line, in map pixels, its dots can reach at any zoom.
 const LINE_MARGIN: i32 = 16;
 
-/// Clicks on the map view place sprites.
-static MODE: AtomicBool = AtomicBool::new(false);
+/// What a click on the map view does.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Tool {
+    /// What the editor does by itself.
+    #[default]
+    Paint,
+    Place,
+    Select,
+    Lasso,
+}
+
+const TOOLS: [Tool; 4] = [Tool::Paint, Tool::Place, Tool::Select, Tool::Lasso];
+
+/// The tool, as its place in TOOLS.
+static TOOL: AtomicUsize = AtomicUsize::new(0);
+/// Sprites go on the grid. Shift does the opposite while it is held.
+static SNAP: AtomicBool = AtomicBool::new(false);
+/// The open map's note has the tag.
+static TAGGED: AtomicBool = AtomicBool::new(false);
+/// This DLL is sending the editor a command, not the user.
+static SENDING: AtomicBool = AtomicBool::new(false);
+/// The main window, and its procedure before this one.
+static FRAME: AtomicUsize = AtomicUsize::new(0);
+static FRAME_PROC: AtomicUsize = AtomicUsize::new(0);
 /// The main map view: its C++ object and its window.
 static VIEW: AtomicUsize = AtomicUsize::new(0);
 static VIEW_HWND: AtomicUsize = AtomicUsize::new(0);
@@ -132,6 +173,8 @@ struct Mapper {
     hover: Option<(i32, i32)>,
     /// TrackMouseEvent will send WM_MOUSELEAVE.
     tracking: bool,
+    /// The sprite that a click would select, which shows with its group.
+    hovered: Option<usize>,
     /// The brush under the mouse, as the last paint drew it.
     ghost: Option<Sprite>,
     /// The layers the last paint showed, below and above the player.
@@ -162,28 +205,142 @@ pub fn fog_name(map_id: i32, layer: usize) -> String {
     format!("Parallax{map_id:03}_{}", LAYERS[layer].suffix)
 }
 
-/// True when clicks place sprites.
-pub fn mode() -> bool {
-    MODE.load(Relaxed)
+/// What the palette has to place.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Brush {
+    #[default]
+    None,
+    Region,
+    /// Only tiles that sprites do not hold.
+    Autotile,
+    /// Its width and height in tiles.
+    Tiles(usize, usize),
 }
 
-/// Turns the mode on or off.
-pub fn set_mode(on: bool) {
-    if MODE.swap(on, Relaxed) == on {
+/// What the bar shows.
+#[derive(Clone, PartialEq, Default)]
+pub struct Status {
+    pub tool: Tool,
+    pub snap: bool,
+    pub brush: Brush,
+    /// Clicks on the palette leave tiles out.
+    pub leaving_out: bool,
+    pub selected: usize,
+    /// How many groups the selected sprites are in, and whether they are one
+    /// group.
+    pub groups: usize,
+    pub whole_group: bool,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    /// Where the sprite is that the mouse moves.
+    pub moving: Option<(i32, i32)>,
+    /// The mouse draws a rectangle or a lasso.
+    pub selecting: bool,
+    pub unsaved: bool,
+    /// The layers shown, below and above the player.
+    pub shown: (bool, bool),
+    pub blocked: bool,
+}
+
+impl Status {
+    pub fn can_group(&self) -> bool {
+        self.selected > 1 && !self.whole_group
+    }
+}
+
+pub fn status() -> Status {
+    let mut status = with(|m| m.status());
+    (status.tool, status.snap, status.shown) = (tool(), SNAP.load(Relaxed), overlay::shown());
+    status.blocked = overlay::SHOW_PASSAGE.load(Relaxed);
+    status.leaving_out = crate::palette_view::is_on();
+    let view = VIEW.load(Relaxed) as *const u8;
+    if !view.is_null() {
+        status.brush = unsafe {
+            match palette::brush(view) {
+                _ if palette::region_mode(view) => Brush::Region,
+                None => Brush::None,
+                Some(b) if with(|m| b.tiles.iter().flatten().any(|&id| m.tileset.draws(id))) => Brush::Tiles(b.width, b.height),
+                Some(_) => Brush::Autotile,
+            }
+        };
+    }
+    status
+}
+
+pub fn tool() -> Tool {
+    TOOLS[TOOL.load(Relaxed)]
+}
+
+/// True when the mapper handles the mouse on the map view.
+pub fn mode() -> bool {
+    TAGGED.load(Relaxed) && tool() != Tool::Paint
+}
+
+pub fn set_tool(tool: Tool) {
+    let index = TOOLS.iter().position(|&t| t == tool).unwrap_or(0);
+    let before = TOOLS[TOOL.swap(index, Relaxed)];
+    if before == tool {
         return;
     }
     with(|m| {
-        m.selected.clear();
+        if tool == Tool::Paint {
+            m.selected.clear();
+        }
         m.drag = None;
+        m.hovered = None;
         m.nudging = false;
     });
-    crate::log!("placing: {}", if on { "on" } else { "off" });
-    let (lower, upper) = overlay::shown();
-    if on && !lower && !upper {
+    crate::log!("tool: {tool:?}");
+    if before == Tool::Paint {
+        // The other tools are for tiles, not for events or regions.
+        let frame = FRAME.load(Relaxed) as HWND;
+        SENDING.store(true, Relaxed);
+        unsafe { SendMessageW(frame, WM_COMMAND, EDITOR_MAP_MODE, 0) };
+        SENDING.store(false, Relaxed);
+    }
+    if tool != Tool::Paint && overlay::shown() == (false, false) {
         // With both layers hidden, placing would show nothing.
         overlay::show(true, true);
-    } else {
-        overlay::redraw();
+    }
+    overlay::redraw();
+}
+
+pub fn toggle_snap() {
+    SNAP.fetch_xor(true, Relaxed);
+    with(|m| m.refresh_ghost());
+}
+
+/// Whether sprites go on the grid now, while Shift is `shift`.
+fn snaps(shift: bool) -> bool {
+    SNAP.load(Relaxed) != shift
+}
+
+pub fn undo(back: bool) {
+    with(|m| m.undo(back));
+}
+
+pub fn group(join: bool) {
+    with(|m| m.group(join));
+}
+
+pub fn delete() {
+    with(|m| m.delete());
+}
+
+/// Gives the map view the keyboard.
+pub fn focus_view() {
+    let view = VIEW_HWND.load(Relaxed) as HWND;
+    if !view.is_null() {
+        unsafe { SetFocus(view) };
+    }
+}
+
+/// Called by each paint of the map view with whether the map's note has the
+/// tag.
+pub fn set_tagged(tagged: bool) {
+    let view = VIEW_HWND.load(Relaxed) as HWND;
+    if TAGGED.swap(tagged, Relaxed) != tagged && !view.is_null() {
+        unsafe { PostMessageW(view, WM_LAYOUT, 0, 0) };
     }
 }
 
@@ -203,6 +360,38 @@ pub unsafe fn attach(view: *mut u8, hwnd: HWND) {
     ORIG_PROC.store(previous as u32 as usize, Relaxed);
     VIEW_HWND.store(hwnd as usize, Relaxed);
     crate::log!("map view {:x}", hwnd as usize);
+    let frame = GetAncestor(hwnd, GA_ROOT);
+    if FRAME.swap(frame as usize, Relaxed) != frame as usize {
+        FRAME_PROC.store(SetWindowLongW(frame, GWL_WNDPROC, frame_proc as *const () as usize as i32) as u32 as usize, Relaxed);
+    }
+    PostMessageW(hwnd, WM_LAYOUT, 0, 0);
+}
+
+unsafe extern "system" fn frame_proc(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> isize {
+    if msg == WM_COMMAND && !SENDING.load(Relaxed) && catch_unwind(AssertUnwindSafe(|| on_command(wparam & 0xffff))).unwrap_or(false) {
+        return 0;
+    }
+    CallWindowProcW(FRAME_PROC.load(Relaxed), hwnd, msg, wparam, lparam)
+}
+
+/// Handles the editor's command `id`, from a menu, the toolbar or a key.
+/// True when the editor must not run it.
+fn on_command(id: usize) -> bool {
+    if !mode() {
+        return false;
+    }
+    if EDITOR_MODES.contains(&id) {
+        // The user wants one of the editor's own tools.
+        set_tool(Tool::Paint);
+        return false;
+    }
+    match id {
+        EDITOR_UNDO => undo(true),
+        EDITOR_DELETE if with(|m| !m.selected.is_empty()) => delete(),
+        _ => return false,
+    }
+    crate::strip::update(false);
+    true
 }
 
 /// What the map view draws for the mapper on map `map_id`, whose tileset
@@ -225,29 +414,134 @@ pub fn blocked(map_id: i32, flags: &[u16], width: usize, height: usize) -> Vec<b
     })
 }
 
-/// True when a map with the note `note` has its blocking regions set by the
-/// mapper.
-pub fn marks_regions(note: &str) -> bool {
+/// True when the map with the note `note` uses the mapper.
+pub fn uses_mapper(note: &str) -> bool {
     note.to_ascii_lowercase().contains(TAG)
 }
 
-/// Tells the user why the passage view shows nothing on a map without the
-/// tag.
-pub fn explain_no_tag() {
-    unsafe { message_box("The placed tiles block nothing in this map, because its note does not have <integrated parallax>.\n\nWith the tag, saving gives region 19 to the cells they block. The mapper then changes region 19 in this map, so add the tag only to maps made with it.", MB_ICONWARNING) };
+/// Asks the user, and puts the tag in the open map's note, or with `on`
+/// false takes it out.
+pub fn use_in_map(on: bool) {
+    let id = with(|m| m.map_id);
+    if id <= 0 {
+        return;
+    }
+    let name = crate::ruby::get_string(&format!("$data_mapinfos[{id}].name.to_s")).unwrap_or_default();
+    let count = format!("(t = $data_maps[{id}].data; n = 0; t.ysize.times {{ |y| t.xsize.times {{ |x| n += 1 if t[x, y, 3] >> 8 == {BLOCK_REGION} }} }}; n)");
+    let by_hand = if on { crate::ruby::get_int(&count).unwrap_or(0) } else { 0 };
+    let mut flags = MB_OKCANCEL | MB_ICONINFORMATION;
+    let mut text = if on {
+        format!("Use the parallax mapper in \"{name}\"?\n\nYou can then put tiles anywhere on this map, off the grid. When you save the project, the mapper draws them as images for the game and gives region {BLOCK_REGION} to the cells they block.\n\nThis adds {TAG} to the map's note.")
+    } else {
+        format!("Stop using the parallax mapper in \"{name}\"?\n\nThe objects, their images and the cells with region {BLOCK_REGION} stay as they are, but you can't change the objects until you turn the mapper on again.\n\nThis takes {TAG} out of the map's note.")
+    };
+    if by_hand > 0 {
+        text += &format!("\n\nThis map already has region {BLOCK_REGION} in {by_hand} cells. The mapper keeps them. If you made this map without the mapper, you may want to leave it as it is.");
+        flags = MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2;
+    }
+    if unsafe { message_box(&text, flags) } != IDOK {
+        return;
+    }
+    if let Err(error) = run_ruby(&note_code(id, on)) {
+        unsafe { message_box(&format!("The map's note could not change.\n\n{error}"), MB_ICONERROR) };
+        return;
+    }
+    crate::log!("map {id}: mapper turned {}", if on { "on" } else { "off" });
+    // The editor saves only the maps it changed itself. The mapper saves the
+    // ones whose sprites changed, with their notes.
+    with(|m| m.map().dirty = true);
+    mark_modified();
+    overlay::read_note_again();
+    set_tool(if on { Tool::Place } else { Tool::Paint });
 }
 
-/// Handles a key for the mode while the map view has the focus. True when
-/// the editor must not see it.
+/// The Ruby code that puts the tag in the note of map `id`, or takes it out.
+fn note_code(id: i32, on: bool) -> String {
+    let note = if on { format!(r#""{TAG}\r\n" + m.note.to_s"#) } else { format!(r"m.note.to_s.gsub(/{TAG}(\r?\n)?/i, '')") };
+    format!("begin; m = $data_maps[{id}]; m.note = {note}; 'ok'; rescue Exception => e; '!' + e.message.to_s; end")
+}
+
+/// Opens a menu of `entries`, each a text and whether it can be chosen, at
+/// screen point `at`. An empty text is a line. Returns the place of the one
+/// the user chose.
+unsafe fn popup_menu(owner: HWND, at: POINT, entries: &[(&str, bool)]) -> Option<usize> {
+    let menu = CreatePopupMenu();
+    for (i, &(text, on)) in entries.iter().enumerate() {
+        let flags = if text.is_empty() {
+            MF_SEPARATOR
+        } else if on {
+            0
+        } else {
+            MF_GRAYED
+        };
+        AppendMenuW(menu, flags, i + 1, wide(text).as_ptr());
+    }
+    let chosen = TrackPopupMenu(menu, TPM_RETURNCMD, at.x, at.y, 0, owner, core::ptr::null());
+    DestroyMenu(menu);
+    usize::try_from(chosen).ok()?.checked_sub(1)
+}
+
+/// The menu of the bar's last button.
+pub unsafe fn more_menu(owner: HWND, at: POINT) {
+    let entries = [("Select all objects\tCtrl+A", true), ("", false), ("How to use the mapper...", true), ("Stop using the mapper in this map...", true)];
+    match popup_menu(owner, at, &entries) {
+        Some(0) => select_all(),
+        Some(2) => crate::help::show(FRAME.load(Relaxed) as HWND),
+        Some(3) => use_in_map(false),
+        _ => {}
+    }
+}
+
+/// The menu of a right click on the map view.
+unsafe fn selection_menu(hwnd: HWND, at: POINT) {
+    let s = status();
+    let entries = [
+        ("Group\tCtrl+G", s.can_group()),
+        ("Ungroup\tCtrl+Shift+G", s.groups > 0),
+        ("Delete\tDel", s.selected > 0),
+        ("", false),
+        ("Select all\tCtrl+A", true),
+        ("Deselect\tEsc", s.selected > 0),
+    ];
+    match popup_menu(hwnd, at, &entries) {
+        Some(0) => group(true),
+        Some(1) => group(false),
+        Some(2) => delete(),
+        Some(4) => select_all(),
+        Some(5) => {
+            with(|m| m.deselect());
+        }
+        _ => {}
+    }
+}
+
+fn select_all() {
+    if tool() != Tool::Lasso {
+        set_tool(Tool::Select);
+    }
+    with(|m| m.select_all());
+}
+
+/// Handles a key while the map view has the focus. True when the editor must
+/// not see it.
 pub unsafe fn on_key(msg: &MSG) -> bool {
-    if !mode() || msg.hwnd as usize != VIEW_HWND.load(Relaxed) {
+    if !TAGGED.load(Relaxed) || msg.hwnd as usize != VIEW_HWND.load(Relaxed) {
         return false;
     }
+    let handled = handle_key(msg);
+    crate::strip::update(false);
+    handled
+}
+
+unsafe fn handle_key(msg: &MSG) -> bool {
     let key = msg.wparam;
     if key == VK_SHIFT || key == VK_CONTROL || key == VK_MENU {
-        // Shift moves the brush under the mouse to the grid; Ctrl and Alt
-        // hide it.
-        with(|m| m.refresh_ghost());
+        // Shift moves the brush under the mouse to the grid or off it. Ctrl
+        // and Alt hide it, and Ctrl shows what a click would select.
+        with(|m| {
+            m.refresh_ghost();
+            m.refresh_hovered();
+        });
         // Bit 30 of lParam is set for auto-repeat.
         if msg.message == WM_SYSKEYDOWN && msg.lparam & (1 << 30) == 0 {
             LASSO_ALT.store(false, Relaxed);
@@ -259,13 +553,22 @@ pub unsafe fn on_key(msg: &MSG) -> bool {
     }
     let (ctrl, shift) = (key_down(VK_CONTROL), key_down(VK_SHIFT));
     match key {
-        VK_DELETE | VK_BACK => with(|m| m.delete()),
-        KEY_Z if ctrl => with(|m| m.undo(!shift)),
-        KEY_Y if ctrl => with(|m| m.undo(false)),
-        KEY_G if ctrl => with(|m| m.group(!shift)),
+        KEY_M if !ctrl => set_tool(Tool::Paint),
+        KEY_P if !ctrl => set_tool(Tool::Place),
+        KEY_S if !ctrl => set_tool(Tool::Select),
+        KEY_L if !ctrl => set_tool(Tool::Lasso),
+        KEY_B if !ctrl => overlay::toggle_blocked(),
+        // The rest is the editor's while it paints.
+        _ if !mode() => return false,
+        VK_DELETE | VK_BACK => delete(),
+        KEY_Z if ctrl => undo(!shift),
+        KEY_Y if ctrl => undo(false),
+        KEY_G if ctrl => group(!shift),
+        KEY_G => toggle_snap(),
+        KEY_A if ctrl => select_all(),
         VK_ESCAPE => {
             if !with(|m| m.deselect()) {
-                set_mode(false);
+                set_tool(Tool::Select);
             }
         }
         VK_LEFT | VK_UP | VK_RIGHT | VK_DOWN => return with(|m| m.nudge(key, shift)),
@@ -285,13 +588,21 @@ pub fn after_eval(code: &[u8]) {
             with(|m| {
                 *m = Mapper::default();
             });
+            TOOL.store(0, Relaxed);
         }
         _ => {}
     }
 }
 
 unsafe extern "system" fn view_proc(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> isize {
-    match catch_unwind(AssertUnwindSafe(|| on_view_message(hwnd, msg, wparam, lparam))) {
+    let handled = catch_unwind(AssertUnwindSafe(|| {
+        let handled = on_view_message(hwnd, msg, wparam, lparam);
+        if (WM_MOUSEMOVE..=WM_LBUTTONDBLCLK).contains(&msg) || msg == WM_RBUTTONUP || msg == WM_CAPTURECHANGED {
+            crate::strip::update(false);
+        }
+        handled
+    }));
+    match handled {
         Ok(Some(result)) => result,
         _ => CallWindowProcW(ORIG_PROC.load(Relaxed), hwnd, msg, wparam, lparam),
     }
@@ -306,10 +617,39 @@ unsafe fn on_view_message(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) ->
     }
     // Capture and focus changes send messages to this window at once, so
     // the state is never borrowed while they happen.
+    let selects = matches!(tool(), Tool::Select | Tool::Lasso) && mode();
     match msg {
+        WM_LAYOUT => {
+            let tagged = TAGGED.load(Relaxed);
+            crate::strip::show(hwnd, tagged);
+            crate::layer_buttons::show(!tagged);
+            crate::palette_view::show_button(tagged);
+            Some(0)
+        }
+        WM_WINDOWPOSCHANGING => {
+            crate::strip::resize(hwnd, &mut *(lparam as *mut WINDOWPOS));
+            None
+        }
+        WM_SETCURSOR if lparam as usize & 0xffff == HTCLIENT && mode() => {
+            let cursor = with(|m| Some(m.cursor()))?;
+            SetCursor(LoadCursorW(core::ptr::null_mut(), cursor as *const u16));
+            Some(1)
+        }
+        WM_RBUTTONDOWN if selects => {
+            SetFocus(hwnd);
+            let point = to_map(hwnd, view, lparam)?;
+            with(|m| m.select_at(point));
+            Some(0)
+        }
+        WM_RBUTTONUP if selects => {
+            let mut at = POINT { x: lparam as i16 as i32, y: (lparam >> 16) as i16 as i32 };
+            ClientToScreen(hwnd, &mut at);
+            selection_menu(hwnd, at);
+            Some(0)
+        }
         WM_MOUSEMOVE => {
             let point = to_map(hwnd, view, lparam)?;
-            let dragging = with(|m| m.mouse_move(hwnd, point, wparam & MK_SHIFT != 0));
+            let dragging = with(|m| m.mouse_move(hwnd, point, snaps(wparam & MK_SHIFT != 0)));
             // In the mode the brush under the mouse takes the place of the
             // editor's grid cursor. A right drag still copies map tiles to
             // the palette's brush.
@@ -320,6 +660,7 @@ unsafe fn on_view_message(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) ->
                 m.tracking = false;
                 m.hover = None;
                 m.refresh_ghost();
+                m.refresh_hovered();
             });
             None
         }
@@ -344,7 +685,10 @@ unsafe fn on_view_message(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) ->
             if GetCapture() == hwnd {
                 ReleaseCapture();
             }
-            with(|m| m.refresh_ghost());
+            with(|m| {
+                m.refresh_ghost();
+                m.refresh_hovered();
+            });
             Some(0)
         }
         WM_CAPTURECHANGED => {
@@ -362,24 +706,122 @@ impl Mapper {
         self.maps.entry(id).or_insert_with(|| load(id))
     }
 
+    fn status(&self) -> Status {
+        let mut status = Status { selected: self.selected.len(), ..Default::default() };
+        let Some(map) = self.maps.get(&self.map_id) else { return status };
+        let mut groups: Vec<u32> = self.selected.iter().filter_map(|&i| map.sprites.get(i)).map(|s| s.group).collect();
+        groups.sort_unstable();
+        groups.dedup();
+        status.whole_group = groups.len() == 1 && groups[0] != 0;
+        status.groups = groups.iter().filter(|&&g| g != 0).count();
+        (status.can_undo, status.can_redo) = (map.can_undo(), map.can_redo());
+        status.unsaved = map.dirty;
+        match &self.drag {
+            Some(Drag::Move { anchor, moved: true, .. }) => status.moving = map.sprites.get(*anchor).map(|s| (s.x, s.y)),
+            Some(Drag::Area { .. }) => status.selecting = true,
+            _ => {}
+        }
+        status
+    }
+
+    /// The frames around the groups that `sprites` are in.
+    fn group_frames(&self, sprites: &[usize]) -> Vec<Rect> {
+        let Some(map) = self.maps.get(&self.map_id) else { return Vec::new() };
+        let mut frames: Vec<(u32, Rect)> = Vec::new();
+        for s in sprites.iter().filter_map(|&i| map.sprites.get(i)).filter(|s| s.group != 0) {
+            match frames.iter_mut().find(|f| f.0 == s.group) {
+                Some(frame) => frame.1 = union(frame.1, s.rect()),
+                None => frames.push((s.group, s.rect())),
+            }
+        }
+        let m = GROUP_MARGIN;
+        frames.into_iter().map(|(_, (x, y, w, h))| (x - m, y - m, w + 2 * m, h + 2 * m)).collect()
+    }
+
+    fn rects(&self, sprites: &[usize]) -> Vec<Rect> {
+        let Some(map) = self.maps.get(&self.map_id) else { return Vec::new() };
+        sprites.iter().filter_map(|&i| map.sprites.get(i)).map(Sprite::rect).collect()
+    }
+
+    /// The sprite under the mouse and its group, unless they are selected.
+    fn hovered_unit(&self) -> Vec<usize> {
+        let Some(map) = self.maps.get(&self.map_id) else { return Vec::new() };
+        self.hovered.filter(|&i| i < map.sprites.len() && !self.selected.contains(&i)).map(|i| unit_of(&map.sprites, i)).unwrap_or_default()
+    }
+
+    /// Repaints the outlines of the selection and of what is under the
+    /// mouse. Call it before and after they change.
+    fn repaint_marks(&self) {
+        let hovered = self.hovered_unit();
+        for sprites in [&self.selected, &hovered] {
+            for rect in self.rects(sprites) {
+                unsafe { invalidate(Some(rect)) };
+            }
+            for frame in self.group_frames(sprites) {
+                unsafe { invalidate_frame(frame) };
+            }
+        }
+    }
+
     /// Selects `sprites`, repainting the outlines that change.
     fn select(&mut self, sprites: Vec<usize>) {
-        let old = std::mem::replace(&mut self.selected, sprites);
-        let Some(map) = self.maps.get(&self.map_id) else { return };
-        let gone = old.iter().filter(|i| !self.selected.contains(i));
-        let new = self.selected.iter().filter(|i| !old.contains(i));
-        for s in gone.chain(new).filter_map(|&i| map.sprites.get(i)) {
-            unsafe { invalidate(Some(s.rect())) };
+        if sprites == self.selected {
+            return;
+        }
+        self.repaint_marks();
+        self.selected = sprites;
+        self.repaint_marks();
+    }
+
+    fn select_all(&mut self) {
+        let all = (0..self.map().sprites.len()).collect();
+        self.nudging = false;
+        self.select(all);
+    }
+
+    /// Selects the sprite at `point` and its group for a right click, unless
+    /// it is selected.
+    fn select_at(&mut self, point: (i32, i32)) {
+        let Some(hit) = self.pick(point).filter(|hit| !self.selected.contains(hit)) else { return };
+        let unit = unit_of(&self.maps[&self.map_id].sprites, hit);
+        self.nudging = false;
+        self.select(unit);
+    }
+
+    /// Finds again what a click where the mouse is would select or drag.
+    fn refresh_hovered(&mut self) {
+        let point = self.hover.filter(|_| mode() && self.drag.is_none());
+        let hit = point.and_then(|point| match tool() {
+            Tool::Select => self.pick(point),
+            _ if unsafe { key_down(VK_CONTROL) } => self.pick(point),
+            Tool::Lasso => self.pick(point).filter(|hit| self.selected.contains(hit)),
+            _ => None,
+        });
+        if hit != self.hovered {
+            self.repaint_marks();
+            self.hovered = hit;
+            self.repaint_marks();
+        }
+    }
+
+    /// The mouse cursor over the map view, a system cursor's ID.
+    fn cursor(&self) -> usize {
+        match &self.drag {
+            Some(Drag::Area { .. }) => IDC_CROSS,
+            Some(Drag::Move { .. }) => IDC_SIZEALL,
+            None if self.hovered.is_some() => IDC_SIZEALL,
+            None if tool() == Tool::Lasso => IDC_CROSS,
+            None => IDC_ARROW,
         }
     }
 
     /// Where the brush under the mouse goes, if it shows.
     unsafe fn ghost_at(&self) -> Option<(i32, i32)> {
-        if !mode() || self.drag.is_some() || key_down(VK_CONTROL) || key_down(VK_MENU) {
+        if !mode() || tool() != Tool::Place || self.drag.is_some() || key_down(VK_CONTROL) || key_down(VK_MENU) {
             return None;
         }
         let (x, y) = self.hover?;
-        Some(place_at(x, y, key_down(VK_SHIFT)))
+        Some(place_at(x, y, snaps(key_down(VK_SHIFT))))
     }
 
     /// Repaints where the brush under the mouse was and where it is now.
@@ -397,6 +839,7 @@ impl Mapper {
         if map_id != self.map_id {
             self.map_id = map_id;
             self.selected.clear();
+            self.hovered = None;
             self.drag = None;
             self.nudging = false;
         }
@@ -431,14 +874,21 @@ impl Mapper {
                 }
             }
         }
-        let mut rects: Vec<Rect> = self.selected.iter().filter_map(|&i| map.sprites.get(i)).map(Sprite::rect).collect();
-        let mut lasso = Vec::new();
+        let (mut area, mut lasso) = (Vec::new(), Vec::new());
         match &self.drag {
             Some(Drag::Area { points, lasso: true, .. }) => lasso = points.clone(),
-            Some(Drag::Area { points, .. }) => rects.push(area_rect(points)),
+            Some(Drag::Area { points, .. }) => area.push(area_rect(points)),
             _ => {}
         }
-        let outlines = rects.into_iter().map(|(x, y, width, height)| Outline { x, y, width, height }).collect();
+        let hovered = self.hovered_unit();
+        let kinds = [
+            (self.rects(&hovered), OutlineKind::Hovered),
+            (self.group_frames(&hovered), OutlineKind::Group),
+            (self.group_frames(&self.selected), OutlineKind::Group),
+            (self.rects(&self.selected), OutlineKind::Selected),
+            (area, OutlineKind::Selected),
+        ];
+        let outlines = kinds.into_iter().flat_map(|(rects, kind)| rects.into_iter().map(move |(x, y, width, height)| Outline { x, y, width, height, kind })).collect();
         (items, outlines, lasso)
     }
 
@@ -454,6 +904,7 @@ impl Mapper {
             None => {
                 if mode() {
                     self.refresh_ghost();
+                    self.refresh_hovered();
                 }
                 return false;
             }
@@ -473,13 +924,8 @@ impl Mapper {
                     map.change();
                     *moved = true;
                 }
-                for &(i, fx, fy) in from.iter() {
-                    let Some(sprite) = map.sprites.get_mut(i) else { continue };
-                    invalidate(Some(sprite.rect()));
-                    (sprite.x, sprite.y) = (fx + x - ax, fy + y - ay);
-                    invalidate(Some(sprite.rect()));
-                }
-                mark_modified();
+                let places: Vec<_> = from.iter().map(|&(i, fx, fy)| (i, fx + x - ax, fy + y - ay)).collect();
+                self.move_to(&places);
                 return true;
             }
             Some(Drag::Area { points, lasso, kept, units }) => {
@@ -508,6 +954,20 @@ impl Mapper {
         true
     }
 
+    /// Moves each sprite of `places`, which are the selected ones, to its new
+    /// place.
+    fn move_to(&mut self, places: &[(usize, i32, i32)]) {
+        self.repaint_marks();
+        let map = self.map();
+        for &(i, x, y) in places {
+            if let Some(sprite) = map.sprites.get_mut(i) {
+                (sprite.x, sprite.y) = (x, y);
+            }
+        }
+        self.repaint_marks();
+        mark_modified();
+    }
+
     /// Ends a drag, `done` when the mouse button was released. False when
     /// there was none.
     fn release(&mut self, done: bool) -> bool {
@@ -532,10 +992,10 @@ impl Mapper {
         true
     }
 
-    /// Handles a click at `point`, with `keys` held. Without Ctrl or Alt it
-    /// places the brush, on the grid with Shift. With Ctrl on a sprite it
-    /// starts moving the selection, and else it starts a selection drag.
-    /// True when the mouse now drags.
+    /// Handles a click at `point`, with `keys` held. It places the brush, or
+    /// starts to move the selection, or starts to select by area, depending
+    /// on the tool, the keys and what is at `point`. True when the mouse now
+    /// drags.
     unsafe fn press(&mut self, view: *const u8, point: (i32, i32), keys: Keys) -> bool {
         self.nudging = false;
         if self.map_id <= 0 {
@@ -545,18 +1005,21 @@ impl Mapper {
             self.notice = Some(format!("The parallax sprites of this map could not be read, so it cannot change.\n\n{}: {error}", sprites::file(self.map_id)));
             return false;
         }
-        if keys.ctrl && !keys.alt {
-            if let Some(hit) = self.pick(point) {
-                self.grab(hit, point, keys.shift);
+        let selects = matches!(tool(), Tool::Select | Tool::Lasso) || keys.ctrl || keys.alt;
+        let lasso = keys.alt || (tool() == Tool::Lasso && !keys.ctrl);
+        let add = keys.shift || (tool() == Tool::Select && keys.ctrl);
+        if selects {
+            let hit = if keys.alt { None } else { self.pick(point) };
+            // A lasso can start on a sprite, but selected ones move.
+            if let Some(hit) = hit.filter(|hit| !lasso || self.selected.contains(hit)) {
+                self.grab(hit, point, add);
                 return true;
             }
-        }
-        if keys.ctrl || keys.alt {
-            let kept = if keys.shift { self.selected.clone() } else { Vec::new() };
+            let kept = if add { self.selected.clone() } else { Vec::new() };
             self.select(kept.clone());
             let units = units(&self.maps[&self.map_id].sprites, &self.tileset, self.shown);
-            let points = if keys.alt { vec![point] } else { vec![point, point] };
-            self.drag = Some(Drag::Area { points, lasso: keys.alt, kept, units });
+            let points = if lasso { vec![point] } else { vec![point, point] };
+            self.drag = Some(Drag::Area { points, lasso, kept, units });
             if keys.alt {
                 LASSO_ALT.store(true, Relaxed);
             }
@@ -570,14 +1033,14 @@ impl Mapper {
             MessageBeep(MB_ICONWARNING);
             return false;
         };
-        let (x, y) = place_at(point.0, point.1, keys.shift);
+        let (x, y) = place_at(point.0, point.1, snaps(keys.shift));
         let sprite = Sprite { x, y, width: brush.width, height: brush.height, group: 0, tiles: brush.tiles };
         let rect = sprite.rect();
         let map = self.map();
         map.change();
         map.sprites.push(sprite);
         let index = map.sprites.len() - 1;
-        self.selected = vec![index];
+        self.select(vec![index]);
         self.drag = Some(Drag::Move { anchor: index, grab: (point.0 - x, point.1 - y), from: vec![(index, x, y)], moved: true, deselect: false });
         invalidate(self.ghost.as_ref().map(Sprite::rect));
         invalidate(Some(rect));
@@ -640,6 +1103,10 @@ impl Mapper {
             return;
         }
         selected.sort_unstable();
+        for frame in self.group_frames(&selected) {
+            unsafe { invalidate_frame(frame) };
+        }
+        self.hovered = None;
         let map = self.map();
         map.change();
         for &i in selected.iter().rev() {
@@ -671,11 +1138,14 @@ impl Mapper {
         }
         let group = if join { map.new_group() } else { 0 };
         map.change();
+        self.repaint_marks();
+        let map = self.map();
         for &i in &selected {
             if let Some(sprite) = map.sprites.get_mut(i) {
                 sprite.group = group;
             }
         }
+        self.repaint_marks();
         mark_modified();
     }
 
@@ -683,6 +1153,7 @@ impl Mapper {
     /// redoes the last undone.
     fn undo(&mut self, back: bool) {
         self.selected.clear();
+        self.hovered = None;
         self.drag = None;
         self.nudging = false;
         if self.map_id <= 0 {
@@ -723,14 +1194,8 @@ impl Mapper {
         if !nudging {
             map.change();
         }
-        for &i in &selected {
-            let Some(sprite) = map.sprites.get_mut(i) else { continue };
-            unsafe { invalidate(Some(sprite.rect())) };
-            sprite.x += dx;
-            sprite.y += dy;
-            unsafe { invalidate(Some(sprite.rect())) };
-        }
-        mark_modified();
+        let places: Vec<_> = selected.iter().filter_map(|&i| map.sprites.get(i).map(|s| (i, s.x + dx, s.y + dy))).collect();
+        self.move_to(&places);
         true
     }
 }
@@ -868,10 +1333,10 @@ fn mark_modified() {
     }
 }
 
-unsafe fn message_box(text: &str, icon: u32) {
+unsafe fn message_box(text: &str, flags: u32) -> i32 {
     let view = VIEW_HWND.load(Relaxed) as HWND;
     let owner = if view.is_null() { view } else { GetAncestor(view, GA_ROOT) };
-    MessageBoxW(owner, wide(text).as_ptr(), wide(CAPTION).as_ptr(), icon);
+    MessageBoxW(owner, wide(text).as_ptr(), wide(CAPTION).as_ptr(), flags)
 }
 
 fn show_notice() {
@@ -1071,6 +1536,38 @@ fn regions_code(id: i32, blocked: &[[usize; 2]]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_tells_what_the_selection_can_do() {
+        let mut m = mapper(&[(0, 0, 0), (64, 0, 1), (128, 0, 1)]);
+        let selected = |m: &mut Mapper, sprites: &[usize]| {
+            m.selected = sprites.to_vec();
+            let s = m.status();
+            (s.groups, s.whole_group, s.can_group())
+        };
+        assert_eq!(selected(&mut m, &[]), (0, false, false));
+        assert_eq!(selected(&mut m, &[0]), (0, false, false));
+        assert_eq!(selected(&mut m, &[1, 2]), (1, true, false));
+        assert_eq!(selected(&mut m, &[0, 1, 2]), (1, false, true));
+        assert!(!m.status().can_undo);
+        m.group(true);
+        assert!(m.status().can_undo && m.status().whole_group && m.status().unsaved);
+    }
+
+    #[test]
+    fn a_group_frame_goes_around_all_its_sprites() {
+        let m = mapper(&[(0, 0, 1), (64, 96, 1), (200, 0, 0)]);
+        assert_eq!(m.group_frames(&[0, 1, 2]), [(-4, -4, 104, 136)]);
+        assert!(m.group_frames(&[2]).is_empty());
+    }
+
+    #[test]
+    fn the_tag_goes_in_and_out_of_the_note() {
+        assert!(uses_mapper("a\r\n<Integrated Parallax>\r\nb"));
+        assert!(!uses_mapper("<fog effect>"));
+        assert!(note_code(13, true).contains(r#"m.note = "<integrated parallax>\r\n" + m.note.to_s"#));
+        assert!(note_code(13, false).contains(r"gsub(/<integrated parallax>(\r?\n)?/i, '')"));
+    }
 
     #[test]
     fn brush_goes_centered_on_the_mouse_or_on_the_grid_square() {

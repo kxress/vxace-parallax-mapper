@@ -32,6 +32,12 @@ Selecting tiles in the palette fills the brush (tabs B to E put the tile in laye
 
 The map view scrolls in screen pixels: map pixel = (client point + `GetScrollPos`) * 32 / tile size. Checked against the editor's own right-click pick at 1:1.
 
+## Window and commands
+
+The map view is a pane of a splitter, which sets its size with `SetWindowPos`. The DLL subtracts its bar's height from that size in the view's `WM_WINDOWPOSCHANGING`, and puts the bar in the freed space. The splitter draws a 2 pixel frame around the view, wherever the view is.
+
+The editor's menus, toolbar and keys send `WM_COMMAND` to the main window: 6012 to 6014 for the Map, Event and Region modes, 6021 to 6025 for the drawing tools, 57643 for Undo and 57632 for Delete.
+
 ## Save
 
 Save Project is `WM_COMMAND` 57603 (Ctrl+S). The editor's data lives in Ruby, and it saves through `RGSSEval`, in this order:

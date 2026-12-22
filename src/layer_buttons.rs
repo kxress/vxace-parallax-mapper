@@ -1,12 +1,16 @@
-// Four buttons on the editor's toolbar, right after its last button. The
-// first shows or hides the layers below the player, like F2, the second
-// those above it, like F3. The third turns the mapper's mode on or off, and
-// the fourth the passage view. They are a window of this DLL placed on the
-// toolbar: the toolbar's own buttons are saved to the registry, which the
-// Steam editor shares, so none are added there.
+// Buttons on the editor's toolbar, right after its last button, in maps that
+// do not use the mapper. The first shows or hides the layers below the
+// player, like F2, and the second those above it, like F3. The third starts
+// to use the mapper in the map. In maps that use it, the bar over the map
+// (strip.rs) has all of its buttons, and these hide.
+//
+// They are a window of this DLL placed on the toolbar: the toolbar's own
+// buttons are saved to the registry, which the Steam editor shares, so none
+// are added there.
 
 use crate::overlay;
 use crate::sys::*;
+use crate::ui::{self, mix, Canvas, Font, Icon};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering::Relaxed};
 
@@ -14,19 +18,21 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering::Relaxed};
 const TOOLBAR_ID: i32 = 59392;
 const TOOLBAR_CLASS: &str = "BCGPToolBar:";
 const CLASS_NAME: &str = "VxAceParallaxMapperButtons";
-const BUTTONS: i32 = 4;
+const BUTTONS: i32 = 3;
+const ICONS: [Icon; BUTTONS as usize] = [Icon::Below, Icon::Above, Icon::Place];
 const TIPS: [&str; BUTTONS as usize] = [
-    "Layers below the player (F2)",
-    "Layers above the player (F3)",
-    "Place tiles (Shift: grid, Ctrl: move)",
-    "Cells the placed tiles block in game",
+    "Show layers below the player (F2)",
+    "Show layers above the player (F3)",
+    "Use the parallax mapper in this map\nPut tiles anywhere on the map, off the grid, and have them block the player.",
 ];
+const USE_LABEL: &str = "Use mapper...";
 
 // The layout copies the toolbar's, in its client area: the buttons start
 // where its last button, Playtest, ends (see overlay::Build); a separator is
 // 2 pixels wide with 3 on each side; buttons are 26 by 24 pixels, side by
 // side, with the icon 5 pixels in from the button's left and 4 below the
-// toolbar's top. A second separator comes before the place button.
+// toolbar's top. A second separator comes before the last button, which has
+// a label.
 const SEPARATOR_X: i32 = 3;
 const FIRST_BUTTON: i32 = 8;
 const BUTTON_W: i32 = 26;
@@ -34,7 +40,9 @@ const BUTTON_H: i32 = 24;
 const BUTTON_TOP: i32 = 0;
 const ICON_LEFT: i32 = 5;
 const ICON_TOP: i32 = 4;
-const WIDTH: i32 = 2 * FIRST_BUTTON + BUTTONS * BUTTON_W;
+const WIDTH: i32 = 2 * FIRST_BUTTON + 2 * BUTTON_W + LABELED_W;
+/// The width of the button with USE_LABEL.
+const LABELED_W: i32 = 112;
 
 // Colors copied from the toolbar, as 0xRRGGBB.
 /// The background, from the top row of the toolbar's client area down.
@@ -59,50 +67,28 @@ const CHECKED_FILL: [u32; 22] = [
     0xfdbc60, 0xfdc268, 0xfdc972, 0xfdd07c, 0xfdd886, 0xfdde8f, 0xfdde8f, 0xfde497, 0xfde99c, 0xfdeb9f,
     0xffe47f, 0xe3edfb,
 ];
-/// The inside's rounded bottom corners, as x and y in the button and color.
-const CHECKED_CORNERS: [(i32, i32, u32); 4] =
-    [(1, 21, 0xe0ebfa), (1, 22, 0xc7d1d4), (24, 21, 0xd6e5f8), (24, 22, 0xb8cde8)];
+/// The inside's rounded bottom corners: how far from the left or, when
+/// negative, from the right, the row in the button, and the color.
+const CHECKED_CORNERS: [(i32, i32, u32); 4] = [(1, 21, 0xe0ebfa), (1, 22, 0xc7d1d4), (-2, 21, 0xd6e5f8), (-2, 22, 0xb8cde8)];
 /// How much white a button under the mouse mixes into the checked frame's
 /// inside.
-const HOVER_WHITE: u32 = 60;
-
-/// The layer buttons' icon is two stacked layers, each a diamond given as
-/// the first and last pixel of each of its rows. The button's layer is blue
-/// and the other grey. Colors are the outline, the lower half and the upper
-/// half.
-const DIAMOND: [(i32, i32); 8] = [(7, 8), (5, 10), (3, 12), (1, 14), (1, 14), (3, 12), (5, 10), (7, 8)];
-const UPPER_LAYER_TOP: i32 = 2;
-const LOWER_LAYER_TOP: i32 = 7;
-const LIT: [u32; 3] = [0x1f4e8c, 0x4a8fdc, 0x7eb6f0];
-const DIM: [u32; 3] = [0x808ca0, 0xe2e8f2, 0xf4f7fc];
-/// The place button's layers are orange, and a plus at their bottom right
-/// says that clicks add to them.
-const PLACE: [u32; 3] = [0x8c4a1f, 0xe8873a, 0xf6b26b];
-const PLUS_CENTER: (i32, i32) = (14, 13);
-const PLUS_ARM: i32 = 2;
-/// The passage button's icon is the passage editor's marks, a blue O and a
-/// red X side by side, with their top at MARK_TOP in the icon.
-const PASSABLE: [&str; 7] = ["..###..", ".#####.", "##...##", "##...##", "##...##", ".#####.", "..###.."];
-const BLOCKS: [&str; 7] = ["##...##", "###.###", ".#####.", "..###..", ".#####.", "###.###", "##...##"];
-const MARK_TOP: i32 = 4;
-const MARK_GAP: i32 = 2;
-const PASSABLE_COLOR: u32 = 0x2e6fd0;
-const BLOCKS_COLOR: u32 = 0xd23a2a;
+const HOVER_WHITE: f32 = 0.6;
 
 static WINDOW: AtomicUsize = AtomicUsize::new(0);
 static GAVE_UP: AtomicBool = AtomicBool::new(false);
 static TRACKING: AtomicBool = AtomicBool::new(false);
+/// The toolbar buttons show.
+static SHOWN: AtomicBool = AtomicBool::new(true);
 /// The button under the mouse and the one held down, or -1.
 static HOVER: AtomicI32 = AtomicI32::new(-1);
 static PRESSED: AtomicI32 = AtomicI32::new(-1);
 
-/// Registers the buttons' window class and adds them to the toolbar once it
-/// exists. Call it from the editor's UI thread.
-pub unsafe fn install() {
-    let name = wide(CLASS_NAME);
+/// Registers a window class of this DLL's.
+pub unsafe fn register(name: &str, proc: WNDPROC) -> bool {
+    let wide_name = wide(name);
     let class = WNDCLASSW {
         style: 0,
-        wnd_proc: window_proc,
+        wnd_proc: proc,
         cls_extra: 0,
         wnd_extra: 0,
         instance: crate::self_module(),
@@ -110,10 +96,28 @@ pub unsafe fn install() {
         cursor: LoadCursorW(core::ptr::null_mut(), IDC_ARROW as *const u16),
         background: core::ptr::null_mut(),
         menu_name: core::ptr::null(),
-        class_name: name.as_ptr(),
+        class_name: wide_name.as_ptr(),
     };
-    if RegisterClassW(&class) == 0 {
-        crate::log!("could not register the layer buttons' window class");
+    let done = RegisterClassW(&class) != 0;
+    if !done {
+        crate::log!("could not register the window class {name}");
+    }
+    done
+}
+
+/// Shows the buttons, or hides them.
+pub fn show(on: bool) {
+    SHOWN.store(on, Relaxed);
+    let window = WINDOW.load(Relaxed) as HWND;
+    if !window.is_null() {
+        unsafe { ShowWindow(window, if on { SW_SHOWNA } else { SW_HIDE }) };
+    }
+}
+
+/// Registers the buttons' window class and adds them to the toolbar once it
+/// exists. Call it from the editor's UI thread.
+pub unsafe fn install() {
+    if !register(CLASS_NAME, window_proc) {
         return;
     }
     SetWindowsHookExW(WH_GETMESSAGE, on_message, core::ptr::null_mut(), GetCurrentThreadId());
@@ -151,7 +155,7 @@ unsafe fn add_to_toolbar(hwnd: HWND) {
         WS_EX_NOPARENTNOTIFY,
         wide(CLASS_NAME).as_ptr(),
         core::ptr::null(),
-        WS_CHILD | WS_VISIBLE,
+        WS_CHILD | if SHOWN.load(Relaxed) { WS_VISIBLE } else { 0 },
         build.toolbar_end,
         0,
         WIDTH,
@@ -184,7 +188,8 @@ unsafe fn find_toolbar(frame: HWND) -> Option<HWND> {
 }
 
 /// Shows each text of `areas` as a tooltip over its part of `window`.
-pub unsafe fn add_tips(window: HWND, areas: &[(RECT, &str)]) {
+/// Returns the tooltips' window, or null.
+pub unsafe fn add_tips(window: HWND, areas: &[(RECT, &str)]) -> HWND {
     let init = INITCOMMONCONTROLSEX { size: core::mem::size_of::<INITCOMMONCONTROLSEX>() as u32, icc: ICC_BAR_CLASSES };
     InitCommonControlsEx(&init);
     let tips = CreateWindowExW(
@@ -202,8 +207,10 @@ pub unsafe fn add_tips(window: HWND, areas: &[(RECT, &str)]) {
         core::ptr::null(),
     );
     if tips.is_null() {
-        return;
+        return tips;
     }
+    // A width, however large, lets a tooltip have more than one line.
+    SendMessageW(tips, TTM_SETMAXTIPWIDTH, 0, 420);
     for (i, &(rect, tip)) in areas.iter().enumerate() {
         // The tooltip control keeps its own copy of the text.
         let text = wide(tip);
@@ -218,11 +225,13 @@ pub unsafe fn add_tips(window: HWND, areas: &[(RECT, &str)]) {
         };
         SendMessageW(tips, TTM_ADDTOOLW, 0, &info as *const TOOLINFOW as isize);
     }
+    tips
 }
 
 fn button_rect(button: i32) -> RECT {
     let left = FIRST_BUTTON + button * BUTTON_W + if button >= 2 { FIRST_BUTTON } else { 0 };
-    RECT { left, top: BUTTON_TOP, right: left + BUTTON_W, bottom: BUTTON_TOP + BUTTON_H }
+    let width = if button == 2 { LABELED_W } else { BUTTON_W };
+    RECT { left, top: BUTTON_TOP, right: left + width, bottom: BUTTON_TOP + BUTTON_H }
 }
 
 /// The button at the mouse position in `lparam`, or -1.
@@ -292,27 +301,12 @@ unsafe fn handle(hwnd: HWND, msg: u32, lparam: isize) -> Option<isize> {
 }
 
 fn toggle(button: i32) {
-    if button == 2 {
-        let on = !crate::mapper::mode();
-        crate::log!("buttons: mapper mode {on}");
-        crate::mapper::set_mode(on);
-        redraw();
-        return;
-    }
-    if button == 3 {
-        let on = !overlay::SHOW_PASSAGE.load(Relaxed);
-        crate::log!("buttons: passage {on}");
-        overlay::SHOW_PASSAGE.store(on, Relaxed);
-        overlay::redraw();
-        if on && !overlay::map_marks_regions() {
-            crate::mapper::explain_no_tag();
-        }
-        return;
-    }
     let (lower, upper) = overlay::shown();
-    let (lower, upper) = if button == 0 { (!lower, upper) } else { (lower, !upper) };
-    crate::log!("buttons: layers below the player {lower}, above it {upper}");
-    overlay::show(lower, upper);
+    match button {
+        0 => overlay::show(!lower, upper),
+        1 => overlay::show(lower, !upper),
+        _ => crate::mapper::use_in_map(true),
+    }
 }
 
 unsafe fn paint(hwnd: HWND) {
@@ -321,37 +315,8 @@ unsafe fn paint(hwnd: HWND) {
     let mut client = RECT::default();
     GetClientRect(hwnd, &mut client);
     let (lower, upper) = overlay::shown();
-    let checked = [lower, upper, crate::mapper::mode(), overlay::SHOW_PASSAGE.load(Relaxed)];
-    let canvas = render(client.right, client.bottom, checked, HOVER.load(Relaxed), PRESSED.load(Relaxed));
-    canvas.show(dc);
+    render(client.right, client.bottom, [lower, upper, false], HOVER.load(Relaxed), PRESSED.load(Relaxed)).show(dc);
     EndPaint(hwnd, &ps);
-}
-
-pub struct Canvas {
-    width: i32,
-    height: i32,
-    /// 0xRRGGBB, which is the byte order a 32-bit DIB wants.
-    pixels: Vec<u32>,
-}
-
-impl Canvas {
-    pub fn new(width: i32, height: i32) -> Canvas {
-        let (width, height) = (width.max(1), height.max(1));
-        Canvas { width, height, pixels: vec![0; (width * height) as usize] }
-    }
-
-    /// Copies the canvas to the top left corner of `dc`.
-    pub unsafe fn show(&self, dc: HDC) {
-        let (w, h) = (self.width as u32, self.height as u32);
-        let header = BITMAPINFOHEADER::top_down(self.width, self.height);
-        SetDIBitsToDevice(dc, 0, 0, w, h, 0, 0, 0, h, self.pixels.as_ptr().cast(), &header, DIB_RGB_COLORS);
-    }
-
-    pub fn put(&mut self, x: i32, y: i32, color: u32) {
-        if (0..self.width).contains(&x) && (0..self.height).contains(&y) {
-            self.pixels[(y * self.width + x) as usize] = color;
-        }
-    }
 }
 
 fn render(width: i32, height: i32, checked: [bool; BUTTONS as usize], hover: i32, pressed: i32) -> Canvas {
@@ -371,44 +336,22 @@ fn render(width: i32, height: i32, checked: [bool; BUTTONS as usize], hover: i32
     for button in 0..BUTTONS {
         let left = button_rect(button).left;
         if checked[button as usize] || pressed == button {
-            frame(&mut canvas, left, 0);
+            frame(&mut canvas, &button_rect(button), 0.0);
         } else if hover == button {
-            frame(&mut canvas, left, HOVER_WHITE);
+            frame(&mut canvas, &button_rect(button), HOVER_WHITE);
         }
-        let (x, y) = (left + ICON_LEFT, ICON_TOP);
-        match button {
-            3 => marks(&mut canvas, x, y + MARK_TOP),
-            _ => {
-                let (lower, upper) = [(LIT, DIM), (DIM, LIT), (PLACE, PLACE)][button as usize];
-                layer(&mut canvas, x, y + LOWER_LAYER_TOP, lower);
-                layer(&mut canvas, x, y + UPPER_LAYER_TOP, upper);
-                if button == 2 {
-                    plus(&mut canvas, x + PLUS_CENTER.0, y + PLUS_CENTER.1);
-                }
-            }
+        ui::icon(&mut canvas, ICONS[button as usize], left + ICON_LEFT, ICON_TOP, true);
+        if button == 2 {
+            canvas.text(left + ICON_LEFT + 21, BUTTON_TOP + BUTTON_H / 2, USE_LABEL, Font::Normal, ui::TEXT);
         }
     }
     canvas
 }
 
-/// Draws an O and an X side by side with their top left at (`left`, `top`).
-fn marks(canvas: &mut Canvas, left: i32, top: i32) {
-    let x_left = left + PASSABLE[0].len() as i32 + MARK_GAP;
-    for (mark, left, color) in [(PASSABLE, left, PASSABLE_COLOR), (BLOCKS, x_left, BLOCKS_COLOR)] {
-        for (y, row) in (top..).zip(mark) {
-            for (x, pixel) in (left..).zip(row.bytes()) {
-                if pixel == b'#' {
-                    canvas.put(x, y, color);
-                }
-            }
-        }
-    }
-}
-
-/// Draws a checked button's frame at `left`, with `white` percent of white
+/// Draws a checked button's frame at `rect`, with the part `white` of white
 /// mixed into its inside.
-fn frame(canvas: &mut Canvas, left: i32, white: u32) {
-    let (top, bottom, right) = (BUTTON_TOP, BUTTON_TOP + BUTTON_H - 1, left + BUTTON_W - 1);
+fn frame(canvas: &mut Canvas, rect: &RECT, white: f32) {
+    let (left, top, right, bottom) = (rect.left, rect.top, rect.right - 1, rect.bottom - 1);
     for x in left + 1..right {
         canvas.put(x, top, CHECKED_TOP);
         canvas.put(x, bottom, CHECKED_BOTTOM);
@@ -416,47 +359,25 @@ fn frame(canvas: &mut Canvas, left: i32, white: u32) {
     for (row, y) in (top + 1..bottom).enumerate() {
         canvas.put(left, y, CHECKED_SIDE[row]);
         canvas.put(right, y, CHECKED_SIDE[row]);
-        let fill = mix_white(CHECKED_FILL[row], white);
+        let fill = mix(CHECKED_FILL[row], 0xffffff, white);
         for x in left + 1..right {
             canvas.put(x, y, fill);
         }
     }
     for (x, y, color) in CHECKED_CORNERS {
-        canvas.put(left + x, top + y, mix_white(color, white));
+        let x = if x < 0 { rect.right + x } else { left + x };
+        canvas.put(x, top + y, mix(color, 0xffffff, white));
     }
 }
 
-pub fn mix_white(color: u32, white: u32) -> u32 {
-    let channel = |shift: u32| {
-        let c = (color >> shift) & 0xff;
-        (c + (0xff - c) * white / 100) << shift
-    };
-    channel(16) | channel(8) | channel(0)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// Draws a plus centered at (`x`, `y`), dark with a white edge so that it
-/// shows on either layer.
-fn plus(canvas: &mut Canvas, x: i32, y: i32) {
-    for d in -PLUS_ARM - 1..=PLUS_ARM + 1 {
-        for side in [-1, 1] {
-            canvas.put(x + d, y + side, 0xffffff);
-            canvas.put(x + side, y + d, 0xffffff);
-        }
-    }
-    for d in -PLUS_ARM..=PLUS_ARM {
-        canvas.put(x + d, y, PLACE[0]);
-        canvas.put(x, y + d, PLACE[0]);
-    }
-}
-
-/// Draws one layer of the icon with its top row at `top`.
-fn layer(canvas: &mut Canvas, left: i32, top: i32, [outline, lower, upper]: [u32; 3]) {
-    let last = DIAMOND.len() as i32 - 1;
-    for (row, &(first, end)) in (0..).zip(DIAMOND.iter()) {
-        for x in first..=end {
-            let edge = x <= first + 1 || x >= end - 1 || row == 0 || row == last;
-            let color = if edge { outline } else if row < 4 { upper } else { lower };
-            canvas.put(left + x, top + row, color);
-        }
+    /// cargo test preview_buttons -- --ignored
+    #[test]
+    #[ignore]
+    fn preview_buttons() {
+        render(WIDTH, 27, [true, false, false], 2, -1).save("target/buttons.png");
     }
 }

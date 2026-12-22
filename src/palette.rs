@@ -96,6 +96,11 @@ unsafe fn size(palette: *const u8) -> Option<(usize, usize)> {
     ((1..=BRUSH_MAX).contains(&width) && (1..=BRUSH_MAX).contains(&height)).then_some((width, height))
 }
 
+/// True when the palette of map view `view` shows regions.
+pub unsafe fn region_mode(view: *const u8) -> bool {
+    palette(view).is_some_and(|p| *(p.add(REGION_MODE) as *const i32) != 0)
+}
+
 /// The palette's brush for map view `view`, without the empty rows and
 /// columns around its tiles. None when the palette is in region mode or the
 /// brush has no tile.

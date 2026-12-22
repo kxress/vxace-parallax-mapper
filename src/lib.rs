@@ -10,6 +10,7 @@ mod fog_image;
 mod fog_note;
 mod forward;
 mod game_runtime;
+mod help;
 mod hotkeys;
 mod layer_buttons;
 mod log;
@@ -21,8 +22,10 @@ mod passage;
 mod patch;
 mod ruby;
 mod sprites;
+mod strip;
 mod sys;
 mod tileset;
+mod ui;
 
 use core::ffi::{c_char, c_void, CStr};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -92,6 +95,8 @@ pub unsafe extern "C" fn RGSSInitialize3(_module: HMODULE) -> usize {
         hotkeys::install();
         layer_buttons::install();
         palette_view::install();
+        strip::install();
+        help::install();
     }
     result
 }

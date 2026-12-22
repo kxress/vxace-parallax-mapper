@@ -96,6 +96,14 @@ impl MapSprites {
         true
     }
 
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
     /// A group number no sprite has.
     pub fn new_group(&self) -> u32 {
         self.sprites.iter().map(|s| s.group).max().unwrap_or(0) + 1

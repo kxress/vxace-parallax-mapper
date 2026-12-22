@@ -111,6 +111,17 @@ pub struct PAINTSTRUCT {
 }
 
 #[repr(C)]
+pub struct WINDOWPOS {
+    pub hwnd: HWND,
+    pub insert_after: HWND,
+    pub x: i32,
+    pub y: i32,
+    pub cx: i32,
+    pub cy: i32,
+    pub flags: u32,
+}
+
+#[repr(C)]
 pub struct TRACKMOUSEEVENT {
     pub size: u32,
     pub flags: u32,
@@ -158,6 +169,27 @@ pub const PM_REMOVE: usize = 1;
 pub const WM_NULL: u32 = 0;
 pub const WM_KEYDOWN: u32 = 0x0100;
 pub const WM_PAINT: u32 = 0x000f;
+pub const WM_SIZE: u32 = 0x0005;
+pub const WM_SETCURSOR: u32 = 0x0020;
+pub const WM_WINDOWPOSCHANGING: u32 = 0x0046;
+pub const WM_COMMAND: u32 = 0x0111;
+pub const WM_RBUTTONDOWN: u32 = 0x0204;
+pub const WM_RBUTTONUP: u32 = 0x0205;
+pub const WM_APP: u32 = 0x8000;
+pub const HTCLIENT: usize = 1;
+pub const SWP_NOSIZE: u32 = 0x1;
+pub const SWP_NOMOVE: u32 = 0x2;
+pub const SWP_NOZORDER: u32 = 0x4;
+pub const SWP_NOACTIVATE: u32 = 0x10;
+pub const SW_HIDE: i32 = 0;
+pub const SW_SHOWNA: i32 = 8;
+pub const MF_GRAYED: u32 = 0x1;
+pub const MF_SEPARATOR: u32 = 0x800;
+pub const TPM_RETURNCMD: u32 = 0x100;
+pub const MB_OKCANCEL: u32 = 0x1;
+pub const MB_ICONINFORMATION: u32 = 0x40;
+pub const MB_DEFBUTTON2: u32 = 0x100;
+pub const IDOK: i32 = 1;
 pub const WM_ERASEBKGND: u32 = 0x0014;
 pub const WM_MOUSEMOVE: u32 = 0x0200;
 pub const WM_LBUTTONDOWN: u32 = 0x0201;
@@ -179,6 +211,8 @@ pub const WM_MOUSELEAVE: u32 = 0x02a3;
 pub const WS_CHILD: u32 = 0x4000_0000;
 pub const WS_VISIBLE: u32 = 0x1000_0000;
 pub const WS_CLIPCHILDREN: u32 = 0x0200_0000;
+pub const WS_CAPTION: u32 = 0x00c0_0000;
+pub const WS_SYSMENU: u32 = 0x0008_0000;
 pub const WS_POPUP: u32 = 0x8000_0000;
 pub const WS_EX_TOPMOST: u32 = 0x8;
 pub const WS_EX_NOPARENTNOTIFY: u32 = 0x4;
@@ -186,13 +220,20 @@ pub const CW_USEDEFAULT: i32 = 0x8000_0000_u32 as i32;
 pub const GW_HWNDNEXT: u32 = 2;
 pub const GW_CHILD: u32 = 5;
 pub const IDC_ARROW: usize = 32512;
+pub const IDC_CROSS: usize = 32515;
+pub const IDC_SIZEALL: usize = 32646;
 pub const TME_LEAVE: u32 = 2;
 pub const TTS_ALWAYSTIP: u32 = 0x1;
 pub const TTS_NOPREFIX: u32 = 0x2;
 pub const TTF_SUBCLASS: u32 = 0x10;
 pub const TTM_ADDTOOLW: u32 = 0x0432;
+pub const TTM_NEWTOOLRECTW: u32 = 0x0434;
+pub const TTM_SETMAXTIPWIDTH: u32 = 0x0418;
 pub const ICC_BAR_CLASSES: u32 = 0x4;
 pub const DIB_RGB_COLORS: u32 = 0;
+pub const TRANSPARENT: i32 = 1;
+pub const DEFAULT_CHARSET: u32 = 1;
+pub const CLEARTYPE_QUALITY: u32 = 5;
 pub const SRCCOPY: u32 = 0x00cc_0020;
 pub const VK_F2: usize = 0x71;
 pub const VK_F3: usize = 0x72;
@@ -263,6 +304,20 @@ extern "system" {
     pub fn TrackMouseEvent(track: *mut TRACKMOUSEEVENT) -> BOOL;
     pub fn GetWindowLongW(hwnd: HWND, index: i32) -> i32;
     pub fn GetParent(hwnd: HWND) -> HWND;
+    pub fn GetWindowRect(hwnd: HWND, rect: *mut RECT) -> BOOL;
+    pub fn AdjustWindowRect(rect: *mut RECT, style: u32, menu: BOOL) -> BOOL;
+    pub fn ScreenToClient(hwnd: HWND, point: *mut POINT) -> BOOL;
+    pub fn ClientToScreen(hwnd: HWND, point: *mut POINT) -> BOOL;
+    pub fn SetWindowPos(hwnd: HWND, after: HWND, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> BOOL;
+    pub fn ShowWindow(hwnd: HWND, show: i32) -> BOOL;
+    pub fn IsWindowVisible(hwnd: HWND) -> BOOL;
+    pub fn DestroyWindow(hwnd: HWND) -> BOOL;
+    pub fn PostMessageW(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> BOOL;
+    pub fn SetCursor(cursor: HANDLE) -> HANDLE;
+    pub fn CreatePopupMenu() -> HANDLE;
+    pub fn AppendMenuW(menu: HANDLE, flags: u32, id: usize, text: *const u16) -> BOOL;
+    pub fn TrackPopupMenu(menu: HANDLE, flags: u32, x: i32, y: i32, reserved: i32, hwnd: HWND, rect: *const RECT) -> i32;
+    pub fn DestroyMenu(menu: HANDLE) -> BOOL;
     pub fn SetWindowLongW(hwnd: HWND, index: i32, value: i32) -> i32;
     pub fn CallWindowProcW(proc: usize, hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> isize;
     pub fn GetScrollPos(hwnd: HWND, bar: i32) -> i32;
@@ -287,6 +342,27 @@ extern "system" {
 extern "system" {
     pub fn GetObjectW(obj: HGDIOBJ, size: i32, out: *mut c_void) -> i32;
     pub fn GdiFlush() -> BOOL;
+    pub fn CreateFontW(
+        height: i32,
+        width: i32,
+        escapement: i32,
+        orientation: i32,
+        weight: i32,
+        italic: u32,
+        underline: u32,
+        strike_out: u32,
+        charset: u32,
+        out_precision: u32,
+        clip_precision: u32,
+        quality: u32,
+        pitch: u32,
+        face: *const u16,
+    ) -> HGDIOBJ;
+    pub fn SetBkMode(dc: HDC, mode: i32) -> i32;
+    pub fn SetTextColor(dc: HDC, color: u32) -> u32;
+    pub fn TextOutW(dc: HDC, x: i32, y: i32, text: *const u16, len: i32) -> BOOL;
+    /// `size` is a SIZE, laid out like a POINT.
+    pub fn GetTextExtentPoint32W(dc: HDC, text: *const u16, len: i32, size: *mut POINT) -> BOOL;
     pub fn CreateCompatibleDC(dc: HDC) -> HDC;
     pub fn CreateCompatibleBitmap(dc: HDC, width: i32, height: i32) -> HGDIOBJ;
     pub fn BitBlt(dc: HDC, x: i32, y: i32, w: i32, h: i32, src: HDC, sx: i32, sy: i32, op: u32) -> BOOL;
@@ -298,20 +374,6 @@ extern "system" {
     pub fn CreateDIBSection(dc: HDC, info: *const BITMAPINFOHEADER, usage: u32, bits: *mut *mut c_void, section: HANDLE, offset: u32) -> HGDIOBJ;
     /// `blend` is a BLENDFUNCTION, four bytes passed by value.
     pub fn GdiAlphaBlend(dc: HDC, x: i32, y: i32, w: i32, h: i32, src: HDC, sx: i32, sy: i32, sw: i32, sh: i32, blend: u32) -> BOOL;
-    pub fn SetDIBitsToDevice(
-        dc: HDC,
-        x: i32,
-        y: i32,
-        width: u32,
-        height: u32,
-        src_x: i32,
-        src_y: i32,
-        start_scan: u32,
-        lines: u32,
-        bits: *const c_void,
-        info: *const BITMAPINFOHEADER,
-        usage: u32,
-    ) -> i32;
 }
 
 pub fn wide(s: &str) -> Vec<u16> {

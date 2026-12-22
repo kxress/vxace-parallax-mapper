@@ -37,6 +37,8 @@ const PLAYER_DEPTH: i32 = 100;
 const NOTE_INTERVAL: u32 = 500;
 /// The selection's outline width in screen pixels.
 const OUTLINE: i32 = 2;
+const HOVERED_COLOR: u32 = 0xff2f_86f6;
+const GROUP_COLOR: u32 = 0xffef_8b34;
 /// How strongly the passage view tints, from 0 to 255, a blocked cell and
 /// the frame around it.
 const BLOCKED_TINT: u8 = 110;
@@ -156,8 +158,18 @@ pub struct Item {
     pub image: Arc<FogImage>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum OutlineKind {
+    Selected,
+    /// Around what a click would select.
+    Hovered,
+    /// Around the sprites of a group.
+    Group,
+}
+
 /// A rectangle in map pixels, outlined over every item.
 pub struct Outline {
+    pub kind: OutlineKind,
     pub x: i32,
     pub y: i32,
     pub width: i32,
@@ -225,6 +237,13 @@ pub fn redraw() {
         }
     }
     crate::layer_buttons::redraw();
+    crate::strip::update(false);
+}
+
+pub fn toggle_blocked() {
+    let on = !SHOW_PASSAGE.fetch_xor(true, Relaxed);
+    crate::log!("blocked cells {}", if on { "shown" } else { "hidden" });
+    redraw();
 }
 
 /// Whether the layers below the player and those above it show.
@@ -242,14 +261,14 @@ pub fn show(lower: bool, upper: bool) {
     redraw();
 }
 
-/// True when the open map's note lets the mapper set regions.
-pub fn map_marks_regions() -> bool {
+/// Has the next paint read the map's note, which changed.
+pub fn read_note_again() {
     STATE.with(|state| {
-        let Ok(mut state) = state.try_borrow_mut() else { return true };
-        state.read_at = None;
-        state.refresh();
-        crate::mapper::marks_regions(&state.note)
-    })
+        if let Ok(mut state) = state.try_borrow_mut() {
+            state.read_at = None;
+        }
+    });
+    redraw();
 }
 
 pub unsafe fn in_dialog(hwnd: HWND) -> bool {
@@ -267,6 +286,8 @@ unsafe extern "thiscall" fn on_draw(view: *mut u8, dc: *mut c_void) {
     let orig: OnDrawFn = core::mem::transmute(ORIG_ON_DRAW.load(Relaxed));
     orig(view, dc);
     PAINT.with(|p| *p.borrow_mut() = previous);
+    // The tileset and the map are known only now.
+    let _ = catch_unwind(|| crate::strip::update(false));
 }
 
 unsafe fn prepare(view: *mut u8) -> Option<Paint> {
@@ -277,13 +298,15 @@ unsafe fn prepare(view: *mut u8) -> Option<Paint> {
     LAST_VIEW.store(hwnd as usize, Relaxed);
     crate::mapper::attach(view, hwnd);
     let (lower, upper) = shown();
-    let passage = SHOW_PASSAGE.load(Relaxed);
-    if !(lower || upper || passage) {
-        return None;
-    }
     STATE.with(|state| {
         let mut state = state.try_borrow_mut().ok()?;
         state.refresh();
+        let tagged = state.map_id > 0 && crate::mapper::uses_mapper(&state.note);
+        crate::mapper::set_tagged(tagged);
+        let passage = tagged && SHOW_PASSAGE.load(Relaxed);
+        if !(lower || upper || passage) {
+            return None;
+        }
         let mut items: Vec<Item> = state
             .layers
             .iter()
@@ -298,7 +321,7 @@ unsafe fn prepare(view: *mut u8) -> Option<Paint> {
         items.sort_by_key(|i| i.depth);
         // After items, which finds the brush under the mouse.
         let (width, height) = (state.map_size.0.max(0) as usize, state.map_size.1.max(0) as usize);
-        let passage = (passage && crate::mapper::marks_regions(&state.note)).then(|| (width, crate::mapper::blocked(state.map_id, &state.flags, width, height)));
+        let passage = passage.then(|| (width, crate::mapper::blocked(state.map_id, &state.flags, width, height)));
         let shows = !items.is_empty() || !outlines.is_empty() || !lasso.is_empty() || passage.is_some();
         shows.then_some(Paint { map_size: state.map_size, items, outlines, lasso, passage })
     })
@@ -417,8 +440,13 @@ impl Paint {
                     let edge = map_x < ox0 + OUTLINE || map_x >= ox1 - OUTLINE || map_y < oy0 + OUTLINE || map_y >= oy1 - OUTLINE;
                     if edge {
                         // Dashes of black and white show on any image.
-                        let white = (map_x + map_y).div_euclid(4) % 2 == 0;
-                        *at(map_x, map_y) = if white { 0xffff_ffff } else { 0xff00_0000 };
+                        let dash = (map_x + map_y).div_euclid(4) % 2 == 0;
+                        *at(map_x, map_y) = match o.kind {
+                            OutlineKind::Selected if dash => 0xffff_ffff,
+                            OutlineKind::Selected => 0xff00_0000,
+                            OutlineKind::Hovered => HOVERED_COLOR,
+                            OutlineKind::Group => GROUP_COLOR,
+                        };
                     }
                 }
             }
