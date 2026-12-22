@@ -163,6 +163,19 @@ fn rtp_dir() -> Option<PathBuf> {
 }
 
 #[cfg(test)]
+impl Tileset {
+    /// A tileset with the flags `flags` whose images are all opaque grey.
+    pub fn opaque(flags: Vec<u16>) -> Tileset {
+        let sheet = || {
+            let mut pixels = Pixels::new(512, 512);
+            pixels.data.fill(0xff80_8080);
+            Some(pixels)
+        };
+        Tileset { names: vec![String::new(); SHEETS], flags, sheets: (0..SHEETS).map(|_| sheet()).collect(), images: HashMap::new() }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

@@ -34,15 +34,25 @@ While the button is on, the map view works like this:
 |-------|------|
 | Click | places the selected tiles, their top left tile centered on the mouse |
 | Shift+click | places them on the grid |
-| Ctrl+click | picks the topmost placed tiles under the mouse; drag to move them |
-| Shift while dragging | keeps them on the grid |
+| Ctrl+click | picks the topmost placed tiles under the mouse, with the rest of their group; drag to move everything picked |
+| Ctrl+drag where no tiles are placed | picks the placed tiles inside a rectangle |
+| Alt+drag | picks the placed tiles inside the line you draw |
+| Shift at the start of a pick | adds to the pick instead of replacing it |
+| Ctrl+Shift+click on picked tiles | drops them from the pick, unless you drag |
+| Shift while dragging | keeps the moved tiles on the grid |
 | Arrows | move the picked tiles one pixel, or one tile with Shift |
+| Ctrl+G | groups the picked tiles |
+| Ctrl+Shift+G | takes the picked tiles out of their groups |
 | Delete | removes the picked tiles |
 | Ctrl+Z, Ctrl+Y | undo, redo |
 | Esc | drops the pick, or else turns the button off |
 | Right click | copies a map tile to the palette, as usual |
 
 Each block of tiles you place is a sprite. Tiles with the star in the tileset's passage settings go above the player, and the others below it, as when you paint them. So a tree whose top has the star and whose trunk doesn't is one sprite, with its top over the player and its trunk under. Where sprites overlap, the one whose bottom edge is lower on the map covers the other. With the same bottom edge, the one placed later is on top.
+
+A rectangle or a line picks the sprites whose middle is inside it. The middle is the center of the bounding box of the tiles a sprite shows; tiles on a layer hidden with the first or second toolbar button don't count. Releasing Alt after drawing a line doesn't open the editor's menu bar.
+
+A group is picked and moved as one. A rectangle or a line picks a group when the middle of all its tiles together is inside it. Ctrl+G puts the picked sprites in a new group, out of any group they were in. It needs two or more sprites that are not already all in one group. Groups are saved with the sprites; the game ignores them.
 
 The sprites of map 13 are kept in `Data/Parallax013.rvdata2`. When you save the project, the editor also writes `Graphics/Fogs/Parallax013_Below.png` and `Graphics/Fogs/Parallax013_Above.png`, and adds a fog block for each image at the end of the map note:
 

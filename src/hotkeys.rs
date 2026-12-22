@@ -22,7 +22,8 @@ unsafe extern "system" fn on_message(code: i32, wparam: usize, lparam: isize) ->
 }
 
 unsafe fn on_key(msg: &mut MSG) {
-    if (msg.message == WM_KEYDOWN || msg.message == WM_KEYUP) && crate::mapper::on_key(msg) {
+    let key_message = [WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP].contains(&msg.message);
+    if key_message && crate::mapper::on_key(msg) {
         msg.message = WM_NULL;
         return;
     }

@@ -13,10 +13,17 @@
 // - a click places the brush with its top left tile centered on the mouse,
 //   or with Shift held on the grid; the sprite follows the mouse until the
 //   button is released
-// - Ctrl+click picks the topmost sprite under the mouse and drags it, again
-//   on the grid with Shift held
-// - Delete removes the selected sprite, the arrows move it a pixel or, with
-//   Shift, a tile, Ctrl+Z undoes, Ctrl+Y redoes, and Esc deselects or
+// - Ctrl+click selects the topmost sprite under the mouse and drags the
+//   selected sprites, again on the grid with Shift held. On a sprite already
+//   selected, it keeps the selection.
+// - Ctrl+drag from where no sprite is draws a rectangle, and Alt+drag a
+//   lasso, and selects the sprites whose middle is inside it
+// - Shift held at the click adds to the selection; Ctrl+Shift+click on a
+//   selected sprite deselects it, unless the mouse moves
+// - a group's sprites are selected and moved together; Ctrl+G groups the
+//   selected sprites, Ctrl+Shift+G ungroups them
+// - Delete removes the selected sprites, the arrows move them a pixel or,
+//   with Shift, a tile, Ctrl+Z undoes, Ctrl+Y redoes, and Esc deselects or
 //   leaves the mode.
 
 use crate::fog_image::Pixels;
@@ -25,7 +32,7 @@ use crate::palette;
 use crate::passage::{self, Table};
 use crate::sprites::{self, draw_order, MapSprites, Sprite};
 use crate::sys::*;
-use crate::tileset::{Tileset, TILE};
+use crate::tileset::{Tile, Tileset, TILE};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -45,8 +52,13 @@ const GHOST_OPACITY: u8 = 160;
 const FOGS: &str = "Graphics/Fogs";
 const CAPTION: &str = "Parallax mapper";
 const T: i32 = TILE as i32;
+const KEY_G: usize = 0x47;
 const KEY_Y: usize = 0x59;
 const KEY_Z: usize = 0x5a;
+/// The lasso gets a point each time the mouse moves this many map pixels.
+const LASSO_STEP: i32 = 4;
+/// How far past a line, in map pixels, its dots can reach at any zoom.
+const LINE_MARGIN: i32 = 16;
 
 /// Clicks on the map view place sprites.
 static MODE: AtomicBool = AtomicBool::new(false);
@@ -55,16 +67,47 @@ static VIEW: AtomicUsize = AtomicUsize::new(0);
 static VIEW_HWND: AtomicUsize = AtomicUsize::new(0);
 /// The map view's window procedure before this one.
 static ORIG_PROC: AtomicUsize = AtomicUsize::new(0);
+/// Alt has been down since a lasso started. Its release must not open the
+/// menu bar then.
+static LASSO_ALT: AtomicBool = AtomicBool::new(false);
 
 /// Left, top, width and height in map pixels.
 type Rect = (i32, i32, i32, i32);
 
-struct Drag {
-    index: usize,
-    /// The mouse's offset from the sprite's top left corner.
-    grab: (i32, i32),
-    /// The sprite moved, so undo has the place it started from.
-    moved: bool,
+enum Drag {
+    /// The mouse moves the selected sprites.
+    Move {
+        /// The sprite under the mouse, and the mouse's offset from its top
+        /// left corner.
+        anchor: usize,
+        grab: (i32, i32),
+        /// Each selected sprite and where it started.
+        from: Vec<(usize, i32, i32)>,
+        /// The sprites moved, so undo has the places they started from.
+        moved: bool,
+        /// Ctrl+Shift+click on a selected sprite: if the mouse does not
+        /// move, the release deselects the sprite and its group.
+        deselect: bool,
+    },
+    /// The mouse draws a rectangle from the first point to the second, or
+    /// with `lasso` a closed line through all the points. The sprites inside
+    /// it are selected, and those in `kept`.
+    Area { points: Vec<(i32, i32)>, lasso: bool, kept: Vec<usize>, units: Vec<Unit> },
+}
+
+/// What a selection drag selects as one: a sprite, or a group's sprites,
+/// with the middle of their tiles that show, in map pixels.
+struct Unit {
+    sprites: Vec<usize>,
+    middle: (f64, f64),
+}
+
+/// The modifier keys held at a click.
+#[derive(Clone, Copy, Default)]
+struct Keys {
+    ctrl: bool,
+    shift: bool,
+    alt: bool,
 }
 
 #[derive(Default)]
@@ -73,8 +116,9 @@ struct Mapper {
     /// The map the map view shows, as of its last paint.
     map_id: i32,
     tileset: Tileset,
-    /// The selected sprite of the current map.
-    selected: Option<usize>,
+    /// The selected sprites of the current map. A group is either all in it
+    /// or not at all.
+    selected: Vec<usize>,
     drag: Option<Drag>,
     /// The mouse in map pixels, while it is over the map view.
     hover: Option<(i32, i32)>,
@@ -121,7 +165,7 @@ pub fn set_mode(on: bool) {
         return;
     }
     with(|m| {
-        m.selected = None;
+        m.selected.clear();
         m.drag = None;
         m.nudging = false;
     });
@@ -154,9 +198,10 @@ pub unsafe fn attach(view: *mut u8, hwnd: HWND) {
 
 /// What the map view draws for the mapper on map `map_id`, whose tileset
 /// has the images `tileset` and the flags `flags`: the sprites' tiles on the
-/// layers `shown`, below and above the player, the brush under the mouse and
-/// the selected sprite's outline.
-pub fn items(map_id: i32, tileset: &[String], flags: &[u16], shown: [bool; 2]) -> (Vec<Item>, Vec<Outline>) {
+/// layers `shown`, below and above the player, the brush under the mouse,
+/// the outlines of the selected sprites and of the rectangle being drawn,
+/// and the lasso being drawn.
+pub fn items(map_id: i32, tileset: &[String], flags: &[u16], shown: [bool; 2]) -> (Vec<Item>, Vec<Outline>, Vec<(i32, i32)>) {
     with(|m| m.items(map_id, tileset, flags, shown))
 }
 
@@ -179,10 +224,15 @@ pub unsafe fn on_key(msg: &MSG) -> bool {
         return false;
     }
     let key = msg.wparam;
-    if key == VK_SHIFT || key == VK_CONTROL {
-        // Shift moves the brush under the mouse to the grid; Ctrl hides it.
+    if key == VK_SHIFT || key == VK_CONTROL || key == VK_MENU {
+        // Shift moves the brush under the mouse to the grid; Ctrl and Alt
+        // hide it.
         with(|m| m.refresh_ghost());
-        return false;
+        // Bit 30 of lParam is set for auto-repeat.
+        if msg.message == WM_SYSKEYDOWN && msg.lparam & (1 << 30) == 0 {
+            LASSO_ALT.store(false, Relaxed);
+        }
+        return key == VK_MENU && msg.message == WM_SYSKEYUP && LASSO_ALT.swap(false, Relaxed);
     }
     if msg.message != WM_KEYDOWN {
         return false;
@@ -192,6 +242,7 @@ pub unsafe fn on_key(msg: &MSG) -> bool {
         VK_DELETE | VK_BACK => with(|m| m.delete()),
         KEY_Z if ctrl => with(|m| m.undo(!shift)),
         KEY_Y if ctrl => with(|m| m.undo(false)),
+        KEY_G if ctrl => with(|m| m.group(!shift)),
         VK_ESCAPE => {
             if !with(|m| m.deselect()) {
                 set_mode(false);
@@ -258,14 +309,15 @@ unsafe fn on_view_message(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) ->
             }
             SetFocus(hwnd);
             let point = to_map(hwnd, view, lparam)?;
-            if with(|m| m.press(view, point, wparam & MK_CONTROL != 0, wparam & MK_SHIFT != 0)) {
+            let keys = Keys { ctrl: wparam & MK_CONTROL != 0, shift: wparam & MK_SHIFT != 0, alt: key_down(VK_MENU) };
+            if with(|m| m.press(view, point, keys)) {
                 SetCapture(hwnd);
             }
             show_notice();
             Some(0)
         }
         WM_LBUTTONUP => {
-            let dragged = with(|m| m.drag.take().is_some());
+            let dragged = with(|m| m.release(true));
             if !dragged && !mode() {
                 return None;
             }
@@ -276,7 +328,7 @@ unsafe fn on_view_message(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) ->
             Some(0)
         }
         WM_CAPTURECHANGED => {
-            with(|m| m.drag = None);
+            with(|m| m.release(false));
             None
         }
         _ => None,
@@ -290,14 +342,20 @@ impl Mapper {
         self.maps.entry(id).or_insert_with(|| load(id))
     }
 
-    fn selected_rect(&self) -> Option<Rect> {
-        let map = self.maps.get(&self.map_id)?;
-        Some(map.sprites.get(self.selected?)?.rect())
+    /// Selects `sprites`, repainting the outlines that change.
+    fn select(&mut self, sprites: Vec<usize>) {
+        let old = std::mem::replace(&mut self.selected, sprites);
+        let Some(map) = self.maps.get(&self.map_id) else { return };
+        let gone = old.iter().filter(|i| !self.selected.contains(i));
+        let new = self.selected.iter().filter(|i| !old.contains(i));
+        for s in gone.chain(new).filter_map(|&i| map.sprites.get(i)) {
+            unsafe { invalidate(Some(s.rect())) };
+        }
     }
 
     /// Where the brush under the mouse goes, if it shows.
     unsafe fn ghost_at(&self) -> Option<(i32, i32)> {
-        if !mode() || self.drag.is_some() || key_down(VK_CONTROL) {
+        if !mode() || self.drag.is_some() || key_down(VK_CONTROL) || key_down(VK_MENU) {
             return None;
         }
         let (x, y) = self.hover?;
@@ -315,10 +373,10 @@ impl Mapper {
         }
     }
 
-    fn items(&mut self, map_id: i32, names: &[String], flags: &[u16], shown: [bool; 2]) -> (Vec<Item>, Vec<Outline>) {
+    fn items(&mut self, map_id: i32, names: &[String], flags: &[u16], shown: [bool; 2]) -> (Vec<Item>, Vec<Outline>, Vec<(i32, i32)>) {
         if map_id != self.map_id {
             self.map_id = map_id;
-            self.selected = None;
+            self.selected.clear();
             self.drag = None;
             self.nudging = false;
         }
@@ -335,7 +393,7 @@ impl Mapper {
         if let Some((x, y)) = unsafe { self.ghost_at() } {
             let brush = unsafe { palette::brush(view) };
             if let Some(b) = brush.filter(|b| b.tiles.iter().flatten().any(|&id| self.tileset.draws(id))) {
-                self.ghost = Some(Sprite { x, y, width: b.width, height: b.height, tiles: b.tiles });
+                self.ghost = Some(Sprite { x, y, width: b.width, height: b.height, group: 0, tiles: b.tiles });
             }
         }
         let map = self.maps.entry(map_id).or_insert_with(|| load(map_id));
@@ -353,53 +411,113 @@ impl Mapper {
                 }
             }
         }
-        let outlines = self.selected_rect().map(|(x, y, width, height)| Outline { x, y, width, height });
-        (items, outlines.into_iter().collect())
+        let mut rects: Vec<Rect> = self.selected.iter().filter_map(|&i| map.sprites.get(i)).map(Sprite::rect).collect();
+        let mut lasso = Vec::new();
+        match &self.drag {
+            Some(Drag::Area { points, lasso: true, .. }) => lasso = points.clone(),
+            Some(Drag::Area { points, .. }) => rects.push(area_rect(points)),
+            _ => {}
+        }
+        let outlines = rects.into_iter().map(|(x, y, width, height)| Outline { x, y, width, height }).collect();
+        (items, outlines, lasso)
     }
 
-    /// Follows the mouse at `point`, snapping a dragged sprite to the grid
-    /// when `snap` is true. True while it drags a sprite.
+    /// Follows the mouse at `point`, snapping dragged sprites to the grid
+    /// when `snap` is true. True while it drags.
     unsafe fn mouse_move(&mut self, hwnd: HWND, point: (i32, i32), snap: bool) -> bool {
         if !self.tracking {
             let mut track = TRACKMOUSEEVENT { size: core::mem::size_of::<TRACKMOUSEEVENT>() as u32, flags: TME_LEAVE, hwnd, hover_time: 0 };
             self.tracking = TrackMouseEvent(&mut track) != 0;
         }
         self.hover = Some(point);
-        let Some(drag) = self.drag.as_mut() else {
-            if mode() {
-                self.refresh_ghost();
+        let selection = match self.drag.as_mut() {
+            None => {
+                if mode() {
+                    self.refresh_ghost();
+                }
+                return false;
             }
-            return false;
+            Some(Drag::Move { anchor, grab, from, moved, .. }) => {
+                let Some(map) = self.maps.get_mut(&self.map_id) else { return true };
+                let (Some(&(_, ax, ay)), Some(sprite)) = (from.iter().find(|f| f.0 == *anchor), map.sprites.get(*anchor)) else { return true };
+                let (mut x, mut y) = (point.0 - grab.0, point.1 - grab.1);
+                if snap {
+                    // The sprite under the mouse goes on the grid; the others
+                    // keep their places around it.
+                    (x, y) = (round_to_tile(x), round_to_tile(y));
+                }
+                if (sprite.x, sprite.y) == (x, y) {
+                    return true;
+                }
+                if !*moved {
+                    map.change();
+                    *moved = true;
+                }
+                for &(i, fx, fy) in from.iter() {
+                    let Some(sprite) = map.sprites.get_mut(i) else { continue };
+                    invalidate(Some(sprite.rect()));
+                    (sprite.x, sprite.y) = (fx + x - ax, fy + y - ay);
+                    invalidate(Some(sprite.rect()));
+                }
+                mark_modified();
+                return true;
+            }
+            Some(Drag::Area { points, lasso, kept, units }) => {
+                let (first, last) = (points[0], points[points.len() - 1]);
+                if *lasso {
+                    if (point.0 - last.0).abs().max((point.1 - last.1).abs()) < LASSO_STEP {
+                        return true;
+                    }
+                    points.push(point);
+                    for (a, b) in [(last, first), (last, point), (point, first)] {
+                        invalidate_line(a, b);
+                    }
+                } else {
+                    invalidate_frame(area_rect(points));
+                    points[1] = point;
+                    invalidate_frame(area_rect(points));
+                }
+                let mut selection = kept.clone();
+                for unit in units.iter().filter(|u| in_area(u.middle, points, *lasso)) {
+                    selection.extend(unit.sprites.iter().filter(|i| !kept.contains(i)));
+                }
+                selection
+            }
         };
-        let (mut x, mut y) = (point.0 - drag.grab.0, point.1 - drag.grab.1);
-        if snap {
-            (x, y) = (round_to_tile(x), round_to_tile(y));
-        }
-        let Some(map) = self.maps.get_mut(&self.map_id) else { return true };
-        let Some(sprite) = map.sprites.get(drag.index) else { return true };
-        if (sprite.x, sprite.y) == (x, y) {
-            return true;
-        }
-        let old = sprite.rect();
-        if !drag.moved {
-            map.change();
-            drag.moved = true;
-        }
-        let sprite = &mut map.sprites[drag.index];
-        (sprite.x, sprite.y) = (x, y);
-        invalidate(Some(old));
-        invalidate(Some(sprite.rect()));
-        mark_modified();
+        self.select(selection);
         true
     }
 
-    /// Places the brush at `point`, on the grid when `snap` is true, or when
-    /// `pick` is true picks a sprite there. True when a sprite now follows
-    /// the mouse.
-    unsafe fn press(&mut self, view: *const u8, point: (i32, i32), pick: bool, snap: bool) -> bool {
+    /// Ends a drag, `done` when the mouse button was released. False when
+    /// there was none.
+    fn release(&mut self, done: bool) -> bool {
+        match self.drag.take() {
+            None => return false,
+            Some(Drag::Move { anchor, moved: false, deselect: true, .. }) if done => {
+                let unit = self.maps.get(&self.map_id).map(|m| unit_of(&m.sprites, anchor)).unwrap_or_default();
+                let selection = self.selected.iter().copied().filter(|i| !unit.contains(i)).collect();
+                self.select(selection);
+            }
+            Some(Drag::Area { points, lasso, .. }) => unsafe {
+                if lasso {
+                    for (i, &a) in points.iter().enumerate() {
+                        invalidate_line(a, points[(i + 1) % points.len()]);
+                    }
+                } else {
+                    invalidate_frame(area_rect(&points));
+                }
+            },
+            Some(_) => {}
+        }
+        true
+    }
+
+    /// Handles a click at `point`, with `keys` held. Without Ctrl or Alt it
+    /// places the brush, on the grid with Shift. With Ctrl on a sprite it
+    /// starts moving the selection, and else it starts a selection drag.
+    /// True when the mouse now drags.
+    unsafe fn press(&mut self, view: *const u8, point: (i32, i32), keys: Keys) -> bool {
         self.nudging = false;
-        invalidate(self.selected_rect());
-        self.selected = None;
         if self.map_id <= 0 {
             return false;
         }
@@ -407,32 +525,62 @@ impl Mapper {
             self.notice = Some(format!("The parallax sprites of this map could not be read, so it cannot change.\n\n{}: {error}", sprites::file(self.map_id)));
             return false;
         }
-        if pick {
-            self.selected = self.pick(point);
-            let Some((x, y, ..)) = self.selected_rect() else { return false };
-            self.drag = Some(Drag { index: self.selected.unwrap(), grab: (point.0 - x, point.1 - y), moved: false });
-            invalidate(self.selected_rect());
+        if keys.ctrl && !keys.alt {
+            if let Some(hit) = self.pick(point) {
+                self.grab(hit, point, keys.shift);
+                return true;
+            }
+        }
+        if keys.ctrl || keys.alt {
+            let kept = if keys.shift { self.selected.clone() } else { Vec::new() };
+            self.select(kept.clone());
+            let units = units(&self.maps[&self.map_id].sprites, &self.tileset, self.shown);
+            let points = if keys.alt { vec![point] } else { vec![point, point] };
+            self.drag = Some(Drag::Area { points, lasso: keys.alt, kept, units });
+            if keys.alt {
+                LASSO_ALT.store(true, Relaxed);
+            }
             return true;
         }
+        self.select(Vec::new());
         let brush = palette::brush(view).filter(|b| b.tiles.iter().flatten().any(|&id| self.tileset.draws(id)));
         let Some(brush) = brush else {
             // Region mode, or only autotiles, which sprites do not hold.
             MessageBeep(MB_ICONWARNING);
             return false;
         };
-        let (x, y) = place_at(point.0, point.1, snap);
-        let sprite = Sprite { x, y, width: brush.width, height: brush.height, tiles: brush.tiles };
+        let (x, y) = place_at(point.0, point.1, keys.shift);
+        let sprite = Sprite { x, y, width: brush.width, height: brush.height, group: 0, tiles: brush.tiles };
         let rect = sprite.rect();
         let map = self.map();
         map.change();
         map.sprites.push(sprite);
         let index = map.sprites.len() - 1;
-        self.selected = Some(index);
-        self.drag = Some(Drag { index, grab: (point.0 - x, point.1 - y), moved: true });
+        self.selected = vec![index];
+        self.drag = Some(Drag::Move { anchor: index, grab: (point.0 - x, point.1 - y), from: vec![(index, x, y)], moved: true, deselect: false });
         invalidate(self.ghost.as_ref().map(Sprite::rect));
         invalidate(Some(rect));
         mark_modified();
         true
+    }
+
+    /// Starts moving the selection with sprite `hit` under the mouse at
+    /// `point`. The selection becomes `hit` and its group, unless `hit` is
+    /// selected. With `add`, they join the selection instead, and if they
+    /// were in it a release without moving deselects them.
+    fn grab(&mut self, hit: usize, point: (i32, i32), add: bool) {
+        let sprites = &self.maps[&self.map_id].sprites;
+        let was_selected = self.selected.contains(&hit);
+        let mut selection = if add || was_selected { self.selected.clone() } else { Vec::new() };
+        for i in unit_of(sprites, hit) {
+            if !selection.contains(&i) {
+                selection.push(i);
+            }
+        }
+        let from = selection.iter().map(|&i| (i, sprites[i].x, sprites[i].y)).collect();
+        let grab = (point.0 - sprites[hit].x, point.1 - sprites[hit].y);
+        self.select(selection);
+        self.drag = Some(Drag::Move { anchor: hit, grab, from, moved: false, deselect: add && was_selected });
     }
 
     /// The sprite with the topmost visible pixel at `point`, of the layers
@@ -464,23 +612,56 @@ impl Mapper {
 
     fn delete(&mut self) {
         self.nudging = false;
-        let Some(index) = self.selected.take() else {
+        self.drag = None;
+        let mut selected = std::mem::take(&mut self.selected);
+        if selected.is_empty() {
+            unsafe { MessageBeep(MB_ICONWARNING) };
+            return;
+        }
+        selected.sort_unstable();
+        let map = self.map();
+        map.change();
+        for &i in selected.iter().rev() {
+            if i >= map.sprites.len() {
+                continue;
+            }
+            let sprite = map.sprites.remove(i);
+            unsafe { invalidate(Some(sprite.rect())) };
+        }
+        mark_modified();
+    }
+
+    /// Puts the selected sprites in a new group, or with `join` false takes
+    /// them out of their groups.
+    fn group(&mut self, join: bool) {
+        self.nudging = false;
+        let selected = self.selected.clone();
+        let Some(map) = self.maps.get_mut(&self.map_id) else {
             unsafe { MessageBeep(MB_ICONWARNING) };
             return;
         };
-        let map = self.map();
-        if index < map.sprites.len() {
-            map.change();
-            let sprite = map.sprites.remove(index);
-            unsafe { invalidate(Some(sprite.rect())) };
-            mark_modified();
+        let groups: Vec<u32> = selected.iter().filter_map(|&i| map.sprites.get(i)).map(|s| s.group).collect();
+        // Two sprites or more, not already one group; or one sprite in a
+        // group.
+        let changes = if join { groups.len() > 1 && (groups[0] == 0 || groups.iter().any(|&g| g != groups[0])) } else { groups.iter().any(|&g| g != 0) };
+        if !changes {
+            unsafe { MessageBeep(MB_ICONWARNING) };
+            return;
         }
+        let group = if join { map.new_group() } else { 0 };
+        map.change();
+        for &i in &selected {
+            if let Some(sprite) = map.sprites.get_mut(i) {
+                sprite.group = group;
+            }
+        }
+        mark_modified();
     }
 
     /// Undoes the last change of the current map, or when `back` is false
     /// redoes the last undone.
     fn undo(&mut self, back: bool) {
-        self.selected = None;
+        self.selected.clear();
         self.drag = None;
         self.nudging = false;
         if self.map_id <= 0 {
@@ -495,17 +676,19 @@ impl Mapper {
         }
     }
 
-    /// Deselects the selected sprite. False when none is.
+    /// Deselects the selected sprites. False when none is.
     fn deselect(&mut self) -> bool {
-        let rect = self.selected_rect();
-        unsafe { invalidate(rect) };
-        self.selected.take().is_some()
+        let any = !self.selected.is_empty();
+        self.select(Vec::new());
+        any
     }
 
-    /// Moves the selected sprite by arrow `key`, a tile when `tile` is
+    /// Moves the selected sprites by arrow `key`, a tile when `tile` is
     /// true. False when no sprite is selected.
     fn nudge(&mut self, key: usize, tile: bool) -> bool {
-        let Some(index) = self.selected else { return false };
+        if self.selected.is_empty() {
+            return false;
+        }
         let step = if tile { T } else { 1 };
         let (dx, dy) = match key {
             VK_LEFT => (-step, 0),
@@ -514,21 +697,91 @@ impl Mapper {
             _ => (0, step),
         };
         let nudging = std::mem::replace(&mut self.nudging, true);
+        let selected = self.selected.clone();
         let map = self.map();
-        let Some(old) = map.sprites.get(index).map(|s| s.rect()) else { return false };
         if !nudging {
             map.change();
         }
-        let sprite = &mut map.sprites[index];
-        sprite.x += dx;
-        sprite.y += dy;
-        unsafe {
-            invalidate(Some(old));
-            invalidate(Some(sprite.rect()));
+        for &i in &selected {
+            let Some(sprite) = map.sprites.get_mut(i) else { continue };
+            unsafe { invalidate(Some(sprite.rect())) };
+            sprite.x += dx;
+            sprite.y += dy;
+            unsafe { invalidate(Some(sprite.rect())) };
         }
         mark_modified();
         true
     }
+}
+
+/// Sprite `index` of `sprites` and the others of its group.
+fn unit_of(sprites: &[Sprite], index: usize) -> Vec<usize> {
+    match sprites[index].group {
+        0 => vec![index],
+        group => (0..sprites.len()).filter(|&i| sprites[i].group == group).collect(),
+    }
+}
+
+/// The sprites and groups of `sprites`, with the middle of their tiles on
+/// the layers `shown`. Those with no such tile are left out.
+fn units(sprites: &[Sprite], tileset: &Tileset, shown: [bool; 2]) -> Vec<Unit> {
+    let mut units: Vec<(Vec<usize>, Option<Rect>)> = Vec::new();
+    let mut groups = HashMap::new();
+    for (i, s) in sprites.iter().enumerate() {
+        let unit = match s.group {
+            0 => None,
+            group => groups.get(&group).copied(),
+        };
+        let unit = unit.unwrap_or_else(|| {
+            units.push((Vec::new(), None));
+            if s.group != 0 {
+                groups.insert(s.group, units.len() - 1);
+            }
+            units.len() - 1
+        });
+        let (members, bounds) = &mut units[unit];
+        members.push(i);
+        let [below, above] = tileset.split(&s.tiles);
+        let draws = |tile: &Tile| tile.iter().any(|&id| id != 0);
+        for (k, (b, a)) in below.iter().zip(&above).enumerate() {
+            if (shown[0] && draws(b)) || (shown[1] && draws(a)) {
+                let tile = (s.x + (k % s.width) as i32 * T, s.y + (k / s.width) as i32 * T, T, T);
+                *bounds = Some(bounds.map_or(tile, |b| union(b, tile)));
+            }
+        }
+    }
+    let middle = |(x, y, w, h): Rect| (x as f64 + w as f64 / 2.0, y as f64 + h as f64 / 2.0);
+    units.into_iter().filter_map(|(sprites, bounds)| Some(Unit { sprites, middle: middle(bounds?) })).collect()
+}
+
+fn union(a: Rect, b: Rect) -> Rect {
+    let (x, y) = (a.0.min(b.0), a.1.min(b.1));
+    (x, y, (a.0 + a.2).max(b.0 + b.2) - x, (a.1 + a.3).max(b.1 + b.3) - y)
+}
+
+/// The rectangle with corners at the first two `points`.
+fn area_rect(points: &[(i32, i32)]) -> Rect {
+    let ((ax, ay), (bx, by)) = (points[0], points[1]);
+    (ax.min(bx), ay.min(by), (ax - bx).abs(), (ay - by).abs())
+}
+
+/// True when `point` is in the rectangle of the first two `points`, or with
+/// `lasso` inside the closed line through all of them.
+fn in_area((x, y): (f64, f64), points: &[(i32, i32)], lasso: bool) -> bool {
+    if !lasso {
+        let (left, top, w, h) = area_rect(points);
+        return x >= left as f64 && x <= (left + w) as f64 && y >= top as f64 && y <= (top + h) as f64;
+    }
+    // Crossings of a ray going right from the point: odd is inside.
+    let mut inside = false;
+    for (i, &(ax, ay)) in points.iter().enumerate() {
+        let (bx, by) = points[(i + 1) % points.len()];
+        let (ax, ay, bx, by) = (ax as f64, ay as f64, bx as f64, by as f64);
+        if (ay > y) != (by > y) && x < ax + (y - ay) * (bx - ax) / (by - ay) {
+            inside = !inside;
+        }
+    }
+    inside
 }
 
 /// The top left corner of a brush placed with the mouse at (`x`, `y`): its
@@ -570,6 +823,20 @@ unsafe fn invalidate(rect: Option<Rect>) {
     // One pixel more on each side, for the selection's outline.
     let rect = RECT { left: cell(x, 0) - sx - 1, top: cell(y, 0) - sy - 1, right: cell(x + w, 1) - sx + 1, bottom: cell(y + h, 1) - sy + 1 };
     InvalidateRect(hwnd, &rect, 0);
+}
+
+/// Repaints the line from `a` to `b`, as the lasso draws it.
+unsafe fn invalidate_line(a: (i32, i32), b: (i32, i32)) {
+    let m = LINE_MARGIN;
+    invalidate(Some((a.0.min(b.0) - m, a.1.min(b.1) - m, (a.0 - b.0).abs() + 2 * m, (a.1 - b.1).abs() + 2 * m)));
+}
+
+/// Repaints the edges of `rect`, where its outline is.
+unsafe fn invalidate_frame((x, y, w, h): Rect) {
+    let m = LINE_MARGIN;
+    for edge in [(x, y, w, m), (x, y + h - m, w, m), (x, y, m, h), (x + w - m, y, m, h)] {
+        invalidate(Some(edge));
+    }
 }
 
 /// Marks the project changed, so that the editor saves it.
@@ -749,5 +1016,152 @@ mod tests {
     fn fog_names_pad_the_map_id() {
         assert_eq!(fog_name(7, 0), "Parallax007_Below");
         assert_eq!(fog_name(1234, 1), "Parallax1234_Above");
+    }
+
+    const CTRL: Keys = Keys { ctrl: true, shift: false, alt: false };
+    const CTRL_SHIFT: Keys = Keys { ctrl: true, shift: true, alt: false };
+    const ALT: Keys = Keys { ctrl: false, shift: false, alt: true };
+
+    /// A mapper on map 1 with a sprite of one opaque tile at each (x, y) of
+    /// `at`, in the group given with it.
+    fn mapper(at: &[(i32, i32, u32)]) -> Mapper {
+        let sprites = at.iter().map(|&(x, y, group)| Sprite { x, y, width: 1, height: 1, group, tiles: vec![[0, 0, 1]] }).collect();
+        let mut m = Mapper { map_id: 1, tileset: Tileset::opaque(vec![0; 2048]), shown: [true, true], ..Default::default() };
+        m.maps.insert(1, MapSprites::new(sprites));
+        m
+    }
+
+    /// Presses the button at the first of `points` with `keys` held, moves
+    /// the mouse through the others, with `snap` as Shift, and releases it.
+    fn drag(m: &mut Mapper, keys: Keys, points: &[(i32, i32)], snap: bool) {
+        unsafe {
+            m.press(core::ptr::null(), points[0], keys);
+            for &point in &points[1..] {
+                m.mouse_move(core::ptr::null_mut(), point, snap);
+            }
+        }
+        m.release(true);
+    }
+
+    fn selected(m: &Mapper) -> Vec<usize> {
+        let mut selected = m.selected.clone();
+        selected.sort_unstable();
+        selected
+    }
+
+    fn places(m: &Mapper) -> Vec<(i32, i32)> {
+        m.maps[&1].sprites.iter().map(|s| (s.x, s.y)).collect()
+    }
+
+    fn groups(m: &Mapper) -> Vec<u32> {
+        m.maps[&1].sprites.iter().map(|s| s.group).collect()
+    }
+
+    #[test]
+    fn rectangle_selects_the_sprites_whose_middle_is_inside_with_their_groups() {
+        let mut m = mapper(&[(0, 0, 0), (64, 0, 5), (128, 0, 5), (0, 96, 0)]);
+        // Over the first sprite's corner, short of its middle.
+        drag(&mut m, CTRL, &[(-10, -10), (10, 10)], false);
+        assert_eq!(selected(&m), Vec::<usize>::new());
+        // A group counts by the middle of all its tiles, (112, 16).
+        drag(&mut m, CTRL, &[(-10, -10), (100, 40)], false);
+        assert_eq!(selected(&m), [0]);
+        drag(&mut m, CTRL, &[(-10, -10), (120, 40)], false);
+        assert_eq!(selected(&m), [0, 1, 2]);
+        // Shrinking the rectangle drops them again.
+        drag(&mut m, CTRL, &[(-10, -10), (120, 40), (20, 40)], false);
+        assert_eq!(selected(&m), [0]);
+        assert_eq!(places(&m), [(0, 0), (64, 0), (128, 0), (0, 96)]);
+    }
+
+    #[test]
+    fn lasso_selects_what_is_inside_its_line() {
+        let mut m = mapper(&[(0, 0, 0), (64, 0, 0), (128, 0, 0)]);
+        // A U whose notch holds the middle sprite.
+        let u = [(0, 0), (0, 40), (170, 40), (170, 0), (120, 0), (120, 30), (50, 30), (50, 0)];
+        drag(&mut m, ALT, &u, false);
+        assert_eq!(selected(&m), [0, 2]);
+        assert!(LASSO_ALT.swap(false, Relaxed));
+    }
+
+    #[test]
+    fn shift_adds_to_the_selection() {
+        let mut m = mapper(&[(0, 0, 0), (64, 0, 0), (128, 0, 0)]);
+        drag(&mut m, CTRL, &[(-10, -10), (40, 40)], false);
+        drag(&mut m, CTRL_SHIFT, &[(120, -10), (170, 40)], false);
+        assert_eq!(selected(&m), [0, 2]);
+        drag(&mut m, Keys { shift: true, ..ALT }, &[(60, -5), (60, 40), (100, 40), (100, -5)], false);
+        assert_eq!(selected(&m), [0, 1, 2]);
+        // Without Shift a new drag starts over.
+        drag(&mut m, CTRL, &[(120, -10), (170, 40)], false);
+        assert_eq!(selected(&m), [2]);
+    }
+
+    #[test]
+    fn dragging_a_selected_sprite_moves_the_selection_and_undoes_as_one() {
+        let mut m = mapper(&[(0, 0, 0), (64, 0, 0), (128, 0, 0)]);
+        drag(&mut m, CTRL, &[(-10, -10), (40, 40)], false);
+        drag(&mut m, CTRL_SHIFT, &[(120, -10), (170, 40)], false);
+        // Grabbed at (2, 5) of the third sprite. With Shift it goes to the
+        // nearest tile, (160, 0), and the first keeps its place beside it.
+        drag(&mut m, CTRL, &[(130, 5), (140, 10), (150, 20)], true);
+        assert_eq!(places(&m), [(32, 0), (64, 0), (160, 0)]);
+        assert_eq!(selected(&m), [0, 2]);
+        m.undo(true);
+        assert_eq!(places(&m), [(0, 0), (64, 0), (128, 0)]);
+    }
+
+    #[test]
+    fn ctrl_click_selects_the_sprite_and_its_group() {
+        let mut m = mapper(&[(0, 0, 0), (64, 0, 3), (128, 0, 3)]);
+        drag(&mut m, CTRL, &[(70, 5), (71, 6)], false);
+        assert_eq!(selected(&m), [1, 2]);
+        assert_eq!(places(&m), [(0, 0), (65, 1), (129, 1)]);
+        // On a sprite not selected, without Shift, the selection is replaced.
+        drag(&mut m, CTRL, &[(5, 5)], false);
+        assert_eq!(selected(&m), [0]);
+    }
+
+    #[test]
+    fn ctrl_shift_click_on_a_selected_sprite_deselects_it_unless_it_moves() {
+        let mut m = mapper(&[(0, 0, 0), (64, 0, 3), (128, 0, 3)]);
+        drag(&mut m, CTRL, &[(-10, -10), (170, 40)], false);
+        drag(&mut m, CTRL_SHIFT, &[(70, 5)], false);
+        assert_eq!(selected(&m), [0]);
+        drag(&mut m, CTRL_SHIFT, &[(70, 5)], false);
+        assert_eq!(selected(&m), [0, 1, 2]);
+        drag(&mut m, CTRL_SHIFT, &[(70, 5), (72, 5)], false);
+        assert_eq!(selected(&m), [0, 1, 2]);
+        assert_eq!(places(&m), [(2, 0), (66, 0), (130, 0)]);
+    }
+
+    #[test]
+    fn ctrl_g_groups_and_ctrl_shift_g_ungroups() {
+        let mut m = mapper(&[(0, 0, 0), (64, 0, 0), (128, 0, 0)]);
+        drag(&mut m, CTRL, &[(-10, -10), (100, 40)], false);
+        m.group(true);
+        let joined = groups(&m);
+        assert!(joined[0] != 0 && joined[0] == joined[1] && joined[2] == 0);
+        // Already one group.
+        m.group(true);
+        assert_eq!(groups(&m), joined);
+        // A click on one now selects both.
+        drag(&mut m, CTRL, &[(5, 5)], false);
+        assert_eq!(selected(&m), [0, 1]);
+        m.group(false);
+        assert_eq!(groups(&m), [0, 0, 0]);
+        m.undo(true);
+        assert_eq!(groups(&m), joined);
+    }
+
+    #[test]
+    fn delete_removes_all_the_selected_sprites() {
+        let mut m = mapper(&[(0, 0, 0), (64, 0, 0), (128, 0, 0)]);
+        drag(&mut m, CTRL, &[(-10, -10), (40, 40)], false);
+        drag(&mut m, CTRL_SHIFT, &[(120, -10), (170, 40)], false);
+        m.delete();
+        assert_eq!(places(&m), [(64, 0)]);
+        m.undo(true);
+        assert_eq!(places(&m), [(0, 0), (64, 0), (128, 0)]);
     }
 }

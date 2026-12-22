@@ -172,6 +172,8 @@ struct Paint {
     map_size: (i32, i32),
     items: Vec<Item>,
     outlines: Vec<Outline>,
+    /// A closed line through these map pixels, the lasso being drawn.
+    lasso: Vec<(i32, i32)>,
     /// The map's width in cells and, by cell, the directions the mapper's
     /// tiles block, when the passage view is on. See passage::passage.
     passage: Option<(usize, Vec<Option<u8>>)>,
@@ -282,7 +284,7 @@ unsafe fn prepare(view: *mut u8) -> Option<Paint> {
             .filter(|l| l.fog.opacity > 0)
             .map(|l| Item { x: 0, y: 0, opacity: l.fog.opacity.min(255) as u8, blend: l.fog.blend, depth: l.fog.depth, image: l.image.clone() })
             .collect();
-        let (sprites, outlines) = crate::mapper::items(state.map_id, &state.tileset, &state.flags, [lower, upper]);
+        let (sprites, outlines, lasso) = crate::mapper::items(state.map_id, &state.tileset, &state.flags, [lower, upper]);
         items.extend(sprites);
         // A stable sort: the mapper's layers come after fogs as deep, as
         // their fogs have the highest ids.
@@ -290,7 +292,8 @@ unsafe fn prepare(view: *mut u8) -> Option<Paint> {
         // After items, which finds the brush under the mouse.
         let (width, height) = (state.map_size.0.max(0) as usize, state.map_size.1.max(0) as usize);
         let passage = passage.then(|| (width, crate::mapper::passage(state.map_id, &state.flags, width, height)));
-        (!items.is_empty() || !outlines.is_empty() || passage.is_some()).then_some(Paint { map_size: state.map_size, items, outlines, passage })
+        let shows = !items.is_empty() || !outlines.is_empty() || !lasso.is_empty() || passage.is_some();
+        shows.then_some(Paint { map_size: state.map_size, items, outlines, lasso, passage })
     })
 }
 
@@ -412,6 +415,27 @@ impl Paint {
                     if edge {
                         // Dashes of black and white show on any image.
                         let white = (map_x + map_y).div_euclid(4) % 2 == 0;
+                        *at(map_x, map_y) = if white { 0xffff_ffff } else { 0xff00_0000 };
+                    }
+                }
+            }
+        }
+        // The lasso, as dots OUTLINE pixels wide, dashed along its length.
+        let mut along = 0;
+        for (i, &(ax, ay)) in self.lasso.iter().enumerate() {
+            let (bx, by) = self.lasso[(i + 1) % self.lasso.len()];
+            let (ax, ay, bx, by) = (ax.div_euclid(scale), ay.div_euclid(scale), bx.div_euclid(scale), by.div_euclid(scale));
+            let steps = (bx - ax).abs().max((by - ay).abs()).max(1);
+            let start = along;
+            along += steps;
+            if ax.max(bx) + OUTLINE <= left || ax.min(bx) >= right || ay.max(by) + OUTLINE <= top || ay.min(by) >= bottom {
+                continue;
+            }
+            for step in 0..steps {
+                let (px, py) = (ax + (bx - ax) * step / steps, ay + (by - ay) * step / steps);
+                let white = (start + step).div_euclid(4) % 2 == 0;
+                for map_y in top.max(py)..bottom.min(py + OUTLINE) {
+                    for map_x in left.max(px)..right.min(px + OUTLINE) {
                         *at(map_x, map_y) = if white { 0xffff_ffff } else { 0xff00_0000 };
                     }
                 }

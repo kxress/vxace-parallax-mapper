@@ -117,7 +117,7 @@ mod tests {
     }
 
     fn tree(x: i32, y: i32) -> Sprite {
-        Sprite { x, y, width: 1, height: 2, tiles: vec![[0, 0, 10], [0, 0, 18]] }
+        Sprite { x, y, width: 1, height: 2, group: 0, tiles: vec![[0, 0, 10], [0, 0, 18]] }
     }
 
     #[test]
@@ -148,7 +148,7 @@ mod tests {
     #[test]
     fn cells_hold_tiles_above_the_player_first_then_the_lower_sprite_first() {
         let flags = flags();
-        let back = Sprite { x: 0, y: 0, width: 1, height: 1, tiles: vec![[2048, 30, 18]] };
+        let back = Sprite { x: 0, y: 0, width: 1, height: 1, group: 0, tiles: vec![[2048, 30, 18]] };
         let front = tree(0, -32);
         // The tree's bottom edge is 32, the same as `back`'s; placed later,
         // it is on top.

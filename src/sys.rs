@@ -145,6 +145,8 @@ pub const WM_LBUTTONDOWN: u32 = 0x0201;
 pub const WM_LBUTTONUP: u32 = 0x0202;
 pub const WM_LBUTTONDBLCLK: u32 = 0x0203;
 pub const WM_KEYUP: u32 = 0x0101;
+pub const WM_SYSKEYDOWN: u32 = 0x0104;
+pub const WM_SYSKEYUP: u32 = 0x0105;
 pub const GWL_WNDPROC: i32 = -4;
 pub const SB_HORZ: i32 = 0;
 pub const SB_VERT: i32 = 1;
@@ -176,6 +178,7 @@ pub const VK_F4: usize = 0x73;
 pub const VK_BACK: usize = 0x08;
 pub const VK_SHIFT: usize = 0x10;
 pub const VK_CONTROL: usize = 0x11;
+pub const VK_MENU: usize = 0x12;
 /// Mouse message wParam flags.
 pub const MK_RBUTTON: usize = 0x2;
 pub const MK_SHIFT: usize = 0x4;
