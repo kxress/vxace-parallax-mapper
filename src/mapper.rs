@@ -41,7 +41,7 @@ use crate::history::{Change, History};
 use crate::menu::{self, End, Entry};
 use crate::overlay::{self, Item, Outline, OutlineKind, Placed};
 use crate::palette;
-use crate::references::{self, Hold, Reference, References};
+use crate::references::{self, Blend, Hold, Reference, References};
 use crate::regions::{self, Cell, Marks};
 use crate::passage::{self, Table};
 use crate::sprites::{self, draw_order, MapSprites, Sprite};
@@ -303,6 +303,7 @@ pub struct Status {
     pub references_shown: bool,
     pub reference_name: String,
     pub reference_opacity: Option<u8>,
+    pub reference_blend: Blend,
     /// What the last undo or redo did, for a moment.
     pub note: Option<String>,
 }
@@ -707,6 +708,12 @@ pub fn set_reference_opacity(percent: u8, first: bool) {
     });
 }
 
+pub fn set_reference_blend(blend: Blend) {
+    if status().reference_blend != blend {
+        with(|m| m.change_reference(|r| r.blend = blend));
+    }
+}
+
 /// Writes the reference images of the map after the user let go of one.
 pub fn save_references() {
     with(|m| m.save_references());
@@ -723,7 +730,7 @@ pub fn references(map_id: i32) -> Option<(Vec<Placed>, Option<[(i32, i32); 4]>)>
         }
         let place = |r: &Reference| {
             let (x, y, width, height) = r.rect();
-            Some(Placed { x, y, width, height, opacity: (r.opacity as u32 * 255 / 100) as u8, image: r.image.clone()? })
+            Some(Placed { x, y, width, height, opacity: (r.opacity as u32 * 255 / 100) as u8, blend: r.blend, image: r.image.clone()? })
         };
         let corners = references.selected.and_then(|i| references.list.get(i)).filter(|_| editing).map(Reference::corners);
         Some((references.list.iter().filter_map(place).collect(), corners))
@@ -1333,7 +1340,7 @@ impl Mapper {
             status.references = references.list.len();
             status.references_shown = references.shown && !references.list.is_empty();
             if let Some(r) = references.selected.and_then(|i| references.list.get(i)) {
-                (status.reference_name, status.reference_opacity) = (r.file.clone(), Some(r.opacity));
+                (status.reference_name, status.reference_opacity, status.reference_blend) = (r.file.clone(), Some(r.opacity), r.blend);
             }
         }
         let Some(map) = self.maps.get(&self.map_id) else { return status };

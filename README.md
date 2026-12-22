@@ -113,7 +113,7 @@ A reference image shows over the map with every tool. Only the editor shows it. 
 
 1. Click the picture button on the toolbar, then **Add image...**. It takes PNG, JPEG, BMP, GIF and TIFF. The image goes to the map's top left corner at its own size, where the game shows a parallax.
 2. To cover a map of another size, click **Cover map**. The image keeps its shape, so some of it can be outside the map.
-3. Set its **Opacity**.
+3. Set its **Opacity** and its **Blend** mode: Normal, Multiply, Screen or Overlay, as in image editors. Multiply hides the white paper of a drawing, and Screen a black background.
 
 After that, the picture button, or the R key, shows and hides the image, and the arrow beside it opens the panel. **Move or resize**, in the same panel, lets you drag the image or one of its corners, until you press Esc or click **Done**. **Original size** puts it back at the top left corner at its own size.
 

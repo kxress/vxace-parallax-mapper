@@ -4,7 +4,7 @@
 use crate::fog_image::FogImage;
 use crate::icons::{self, Icon};
 use crate::mapper::{self, Tool};
-use crate::references::OPACITY;
+use crate::references::{Blend, OPACITY};
 use crate::sys::*;
 use crate::toolbar;
 use crate::ui::{self, register, Canvas, Font};
@@ -25,6 +25,9 @@ const SLIDER_LEFT: i32 = PAD + 58;
 const SLIDER_W: i32 = WIDTH - PAD - 42 - SLIDER_LEFT;
 const BUTTONS: [(Part, Icon, &str, i32); 3] =
     [(Part::Actual, Icon::Actual, "Original size", 106), (Part::Cover, Icon::Cover, "Cover map", 92), (Part::Move, Icon::Move, "Move or resize", 116)];
+/// Each of the blending modes, which are side by side under the slider.
+const BLEND_W: i32 = 64;
+const BLEND_H: i32 = 24;
 const ADD_W: i32 = 112;
 const ABOUT: [&str; 2] = ["An image over the map to trace.", "Only the editor shows it, never the game."];
 
@@ -34,6 +37,7 @@ enum Part {
     Image(usize),
     Remove(usize),
     Opacity,
+    Blend(Blend),
     Actual,
     Cover,
     Move,
@@ -58,7 +62,11 @@ fn layout(images: usize) -> (Vec<(Part, Area)>, i32) {
         }
         y += 8;
         parts.push((Part::Opacity, (SLIDER_LEFT, y, SLIDER_W, 22)));
-        y += 22 + 8;
+        y += 22 + 6;
+        for (i, blend) in Blend::ALL.into_iter().enumerate() {
+            parts.push((Part::Blend(blend), (SLIDER_LEFT + i as i32 * (BLEND_W + 4), y, BLEND_W, BLEND_H)));
+        }
+        y += BLEND_H + 10;
         let mut x = PAD;
         for (part, _, _, w) in BUTTONS {
             parts.push((part, (x, y, w, BUTTON_H)));
@@ -112,7 +120,7 @@ struct Image {
     image: Option<Arc<FogImage>>,
 }
 
-fn render(images: &[Image], selected: Option<usize>, opacity: u8, hover: Option<Part>, pressed: Option<Part>) -> Canvas {
+fn render(images: &[Image], selected: Option<usize>, (opacity, blend): (u8, Blend), hover: Option<Part>, pressed: Option<Part>) -> Canvas {
     let (parts, height) = layout(images.len());
     let mut c = Canvas::new(WIDTH, height);
     c.fill(0, 0, WIDTH, height, ui::BORDER);
@@ -154,14 +162,16 @@ fn render(images: &[Image], selected: Option<usize>, opacity: u8, hover: Option<
                 c.slider(x, middle, w, (opacity as f32 - low) / (high - low), true);
                 c.text(x + w + 8, middle, &format!("{opacity}%"), Font::Normal, ui::TEXT);
             }
+            Part::Blend(mode) => {
+                button(&mut c, (left, top, wide, high), over, over && pressed == Some(part) || mode == blend);
+                if mode == Blend::ALL[0] {
+                    c.text(PAD, y + h / 2, "Blend", Font::Normal, ui::TEXT_SOFT);
+                }
+                let name = mode.name();
+                c.text(x + (w - c.text_width(name, Font::Normal)) / 2, y + h / 2, name, Font::Normal, ui::TEXT);
+            }
             Part::Add | Part::Actual | Part::Cover | Part::Move => {
-                let (from, to, edge) = match (over, pressed == Some(part)) {
-                    (true, true) => (0xf9a94a, 0xfdc57f, 0xb06f27),
-                    (true, false) => (0xfff4dc, 0xffe3ab, 0xdcb679),
-                    _ => (0xffffff, 0xe8f0fc, 0x9db9de),
-                };
-                c.round_rect(left, top, wide, high, 3.0, from, to);
-                c.round_frame(left, top, wide, high, 3.0, edge);
+                button(&mut c, (left, top, wide, high), over, over && pressed == Some(part));
                 let (icon, label) = BUTTONS.iter().find(|b| b.0 == part).map_or((Icon::AddPicture, "Add image..."), |b| (b.1, b.2));
                 icons::draw(&mut c, icon, x + 6, y + 5, true);
                 c.text(x + 26, y + h / 2, label, Font::Normal, ui::TEXT);
@@ -174,10 +184,21 @@ fn render(images: &[Image], selected: Option<usize>, opacity: u8, hover: Option<
     c
 }
 
+fn button(c: &mut Canvas, (x, y, w, h): (f32, f32, f32, f32), over: bool, down: bool) {
+    let (from, to, edge) = match (over, down) {
+        (_, true) => (0xf9a94a, 0xfdc57f, 0xb06f27),
+        (true, false) => (0xfff4dc, 0xffe3ab, 0xdcb679),
+        _ => (0xffffff, 0xe8f0fc, 0x9db9de),
+    };
+    c.round_rect(x, y, w, h, 3.0, from, to);
+    c.round_frame(x, y, w, h, 3.0, edge);
+}
+
 fn render_now() -> Canvas {
     let (images, selected) = mapper::reference_images();
     let images: Vec<Image> = images.into_iter().map(|(name, image)| Image { name, image }).collect();
-    render(&images, selected, mapper::status().reference_opacity.unwrap_or(50), HOVER.get(), PRESSED.get())
+    let status = mapper::status();
+    render(&images, selected, (status.reference_opacity.unwrap_or(50), status.reference_blend), HOVER.get(), PRESSED.get())
 }
 
 static WINDOW: AtomicUsize = AtomicUsize::new(0);
@@ -322,6 +343,7 @@ unsafe fn run(hwnd: HWND, part: Part) {
     match part {
         Part::Image(i) => mapper::choose_reference(i),
         Part::Remove(i) => mapper::remove_reference(i),
+        Part::Blend(blend) => mapper::set_reference_blend(blend),
         Part::Actual => mapper::match_reference(),
         Part::Cover => mapper::cover_reference(),
         Part::Move => {
@@ -377,8 +399,8 @@ mod tests {
         }
         let image = Arc::new(FogImage::new(pixels));
         let images = |names: &[&str]| names.iter().map(|n| Image { name: n.to_string(), image: Some(image.clone()) }).collect::<Vec<_>>();
-        render(&[], None, 50, None, None).save("target/panel0.png");
-        render(&images(&["village.png"]), Some(0), 50, Some(Part::Cover), None).save("target/panel1.png");
-        render(&images(&["village.png", "a picture with a name that is much too long for the row.jpg", "sketch.bmp"]), Some(1), 80, Some(Part::Remove(2)), None).save("target/panel3.png");
+        render(&[], None, (50, Blend::Normal), None, None).save("target/panel0.png");
+        render(&images(&["village.png"]), Some(0), (50, Blend::Multiply), Some(Part::Blend(Blend::Screen)), None).save("target/panel1.png");
+        render(&images(&["village.png", "a picture with a name that is much too long for the row.jpg", "sketch.bmp"]), Some(1), (80, Blend::Normal), Some(Part::Remove(2)), None).save("target/panel3.png");
     }
 }

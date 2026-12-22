@@ -18,6 +18,7 @@ use crate::fog_image::{mul, FogImage};
 use crate::fog_note::{self, Fog};
 use crate::passage::Table;
 use crate::patch;
+use crate::references::Blend;
 use crate::sys::*;
 use core::ffi::c_void;
 use std::cell::RefCell;
@@ -174,6 +175,7 @@ pub struct Placed {
     pub width: i32,
     pub height: i32,
     pub opacity: u8,
+    pub blend: Blend,
     pub image: Arc<FogImage>,
 }
 
@@ -468,7 +470,8 @@ impl Paint {
                 let v = (map_y as f32 + 0.5 - offset.1) * step.1;
                 for map_x in x0..x1 {
                     let color = picture.sample((map_x as f32 + 0.5 - offset.0) * step.0, v);
-                    blend(core::slice::from_raw_parts_mut(at(map_x, map_y), 1), &[color], r.opacity, 0);
+                    let pixel = at(map_x, map_y);
+                    *pixel = r.blend.mix(*pixel, color, r.opacity);
                 }
             }
         }

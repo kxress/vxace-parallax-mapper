@@ -9,12 +9,12 @@
 // project except those. Map013.txt:
 //
 //   shown	1
-//   castle.png	64	-32	1200	50
+//   castle.png	64	-32	1200	50	multiply
 //
-// A picture has its file, left, top and width in map pixels, and its opacity
-// in percent, separated by tabs.
+// A picture has its file, left, top and width in map pixels, its opacity in
+// percent and its blending mode, separated by tabs.
 
-use crate::fog_image::FogImage;
+use crate::fog_image::{mul, FogImage};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -22,6 +22,45 @@ pub const FOLDER: &str = ".references";
 /// The smallest width a picture can get, in map pixels.
 const MIN_WIDTH: i32 = 16;
 pub const OPACITY: std::ops::RangeInclusive<u8> = 5..=100;
+
+/// How a picture's colors mix with the map's, as in image editors.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Blend {
+    #[default]
+    Normal,
+    Multiply,
+    Screen,
+    Overlay,
+}
+
+impl Blend {
+    pub const ALL: [Blend; 4] = [Blend::Normal, Blend::Multiply, Blend::Screen, Blend::Overlay];
+
+    pub fn name(self) -> &'static str {
+        ["Normal", "Multiply", "Screen", "Overlay"][self as usize]
+    }
+
+    /// The opaque pixel `below` with the premultiplied `color` over it, at
+    /// `opacity`.
+    pub fn mix(self, below: u32, color: u32, opacity: u8) -> u32 {
+        let alpha = mul((color >> 24) as u8, opacity) as i32;
+        let mut out = below & 0xff00_0000;
+        for shift in [0, 8, 16] {
+            let (d, s) = ((below >> shift & 0xff) as i32, mul((color >> shift) as u8, opacity) as i32);
+            // The mode's color times the alpha, in steps of 1 / 255.
+            let mixed = match self {
+                Blend::Normal => s * 255,
+                Blend::Multiply => d * s,
+                Blend::Screen => d * alpha + s * 255 - d * s,
+                // Multiply where the map is dark, and Screen where it is light.
+                Blend::Overlay if d < 128 => 2 * d * s,
+                Blend::Overlay => alpha * 255 - 2 * (255 - d) * (alpha - s),
+            };
+            out |= (((d * (255 - alpha) + mixed + 127) / 255).clamp(0, 255) as u32) << shift;
+        }
+        out
+    }
+}
 
 /// Left, top, width and height in map pixels.
 type Rect = (i32, i32, i32, i32);
@@ -34,6 +73,7 @@ pub struct Reference {
     pub width: i32,
     /// In percent.
     pub opacity: u8,
+    pub blend: Blend,
     /// The width and height of the picture in the file. The image can have
     /// fewer pixels.
     pub size: (i32, i32),
@@ -134,6 +174,7 @@ pub fn describe(before: &[Reference], after: &[Reference]) -> String {
         std::cmp::Ordering::Greater => "removed a reference image",
         _ if differs(|r| (r.width, 0)) => "resized a reference image",
         _ if differs(|r| (r.x, r.y)) => "moved a reference image",
+        _ if differs(|r| (r.blend as i32, 0)) => "changed the blending of a reference image",
         _ => "changed the opacity of a reference image",
     };
     did.to_string()
@@ -165,10 +206,12 @@ fn parse(text: &str) -> References {
         let fields: Vec<&str> = line.split('\t').collect();
         match fields[..] {
             ["shown", shown] => references.shown = shown.trim() != "0",
-            [file, x, y, width, opacity] => {
+            [file, x, y, width, opacity, ref blend @ ..] => {
                 let (Ok(x), Ok(y), Ok(width), Ok(opacity)) = (x.parse(), y.parse(), width.parse::<i32>(), opacity.trim().parse::<u8>()) else { continue };
                 let opacity = opacity.clamp(*OPACITY.start(), *OPACITY.end());
-                references.list.push(Reference { file: file.into(), x, y, width: width.max(MIN_WIDTH), opacity, size: (1, 1), image: None });
+                let named = |b: &Blend| blend.first().is_some_and(|name| b.name().eq_ignore_ascii_case(name.trim()));
+                let blend = Blend::ALL.into_iter().find(named).unwrap_or_default();
+                references.list.push(Reference { file: file.into(), x, y, width: width.max(MIN_WIDTH), opacity, blend, size: (1, 1), image: None });
             }
             _ => {}
         }
@@ -179,7 +222,7 @@ fn parse(text: &str) -> References {
 fn to_text(references: &References) -> String {
     let mut text = format!("shown\t{}\n", references.shown as u8);
     for r in &references.list {
-        text += &format!("{}\t{}\t{}\t{}\t{}\n", r.file, r.x, r.y, r.width, r.opacity);
+        text += &format!("{}\t{}\t{}\t{}\t{}\t{}\n", r.file, r.x, r.y, r.width, r.opacity, r.blend.name().to_lowercase());
     }
     text
 }
@@ -221,7 +264,7 @@ pub fn import(source: &Path) -> Result<Reference, String> {
         Err(_) => true,
     });
     std::fs::write(Path::new(FOLDER).join(&file), &bytes).map_err(|e| format!("{FOLDER}: {e}"))?;
-    Ok(Reference { file, x: 0, y: 0, width: size.0, opacity: 50, size, image: Some(Arc::new(FogImage::new(pixels))) })
+    Ok(Reference { file, x: 0, y: 0, width: size.0, opacity: 50, blend: Blend::Normal, size, image: Some(Arc::new(FogImage::new(pixels))) })
 }
 
 /// The name of `source`, with a number when `usable` says that another file
@@ -239,17 +282,45 @@ mod tests {
 
     /// A picture twice as wide as it is high.
     fn wide(x: i32, y: i32, width: i32) -> Reference {
-        Reference { file: "a.png".into(), x, y, width, opacity: 50, size: (200, 100), image: None }
+        Reference { file: "a.png".into(), x, y, width, opacity: 50, blend: Blend::Normal, size: (200, 100), image: None }
     }
 
     #[test]
     fn a_file_reads_back_as_it_was_written() {
-        let references = References { list: vec![wide(64, -32, 1200), Reference { file: "two words.jpg".into(), opacity: 80, ..wide(0, 0, 90) }], ..Default::default() };
+        let references = References { list: vec![wide(64, -32, 1200), Reference { file: "two words.jpg".into(), opacity: 80, blend: Blend::Multiply, ..wide(0, 0, 90) }], ..Default::default() };
         let text = to_text(&references);
-        assert_eq!(text, "shown\t0\na.png\t64\t-32\t1200\t50\ntwo words.jpg\t0\t0\t90\t80\n");
+        assert_eq!(text, "shown\t0\na.png\t64\t-32\t1200\t50\tnormal\ntwo words.jpg\t0\t0\t90\t80\tmultiply\n");
         assert_eq!(to_text(&parse(&text)), text);
         assert_eq!(parse("nonsense\na.png\tx\t0\t9\t50\n").list.len(), 0);
         assert!(parse("").shown);
+        // From before there were modes, and a mode that is not known.
+        let blends: Vec<Blend> = parse("a.png\t0\t0\t90\t50\nb.png\t0\t0\t90\t50\tdodge\n").list.iter().map(|r| r.blend).collect();
+        assert_eq!(blends, [Blend::Normal; 2]);
+    }
+
+    #[test]
+    fn modes_mix_like_in_image_editors() {
+        let map = 0xff40_80c0;
+        let mix = |blend: Blend, color: u32, opacity: u8| blend.mix(map, color, opacity) & 0xff_ffff;
+        let (white, black, gray) = (0xffff_ffff, 0xff00_0000, 0xff80_8080);
+        // White leaves the map as it is with Multiply, and black with Screen.
+        assert_eq!((mix(Blend::Multiply, white, 255), mix(Blend::Multiply, black, 255)), (0x4080c0, 0));
+        assert_eq!((mix(Blend::Screen, black, 255), mix(Blend::Screen, white, 255)), (0x4080c0, 0xffffff));
+        assert_eq!((mix(Blend::Normal, gray, 255), mix(Blend::Multiply, gray, 255), mix(Blend::Screen, gray, 255)), (0x808080, 0x204060, 0xa0c0e0));
+        // Overlay leaves it with a middle gray, and adds contrast otherwise.
+        assert_eq!((mix(Blend::Overlay, black, 255), mix(Blend::Overlay, white, 255)), (0x000181, 0x80ffff));
+        for shift in [0, 8, 16] {
+            let (before, after) = (map >> shift & 0xff, mix(Blend::Overlay, gray, 255) >> shift & 0xff);
+            assert!(before.abs_diff(after) <= 1);
+        }
+        for blend in Blend::ALL {
+            assert_eq!((mix(blend, white, 0), mix(blend, 0, 255)), (0x4080c0, 0x4080c0));
+            // Half of the opacity is halfway, and so is a half transparent
+            // pixel.
+            let (full, half) = (mix(blend, white, 255) >> 16 & 0xff, mix(blend, white, 128) >> 16 & 0xff);
+            assert!((0x40 + full).div_ceil(2).abs_diff(half) <= 1, "{blend:?}");
+            assert_eq!(mix(blend, 0x8080_8080, 255), mix(blend, white, 128), "{blend:?}");
+        }
     }
 
     #[test]
