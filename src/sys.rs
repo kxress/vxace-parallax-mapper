@@ -193,6 +193,7 @@ pub const TTF_SUBCLASS: u32 = 0x10;
 pub const TTM_ADDTOOLW: u32 = 0x0432;
 pub const ICC_BAR_CLASSES: u32 = 0x4;
 pub const DIB_RGB_COLORS: u32 = 0;
+pub const SRCCOPY: u32 = 0x00cc_0020;
 pub const VK_F2: usize = 0x71;
 pub const VK_F3: usize = 0x72;
 pub const VK_F4: usize = 0x73;
@@ -262,8 +263,6 @@ extern "system" {
     pub fn TrackMouseEvent(track: *mut TRACKMOUSEEVENT) -> BOOL;
     pub fn GetWindowLongW(hwnd: HWND, index: i32) -> i32;
     pub fn GetParent(hwnd: HWND) -> HWND;
-    pub fn GetDC(hwnd: HWND) -> HDC;
-    pub fn ReleaseDC(hwnd: HWND, dc: HDC) -> i32;
     pub fn SetWindowLongW(hwnd: HWND, index: i32, value: i32) -> i32;
     pub fn CallWindowProcW(proc: usize, hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> isize;
     pub fn GetScrollPos(hwnd: HWND, bar: i32) -> i32;
@@ -289,6 +288,10 @@ extern "system" {
     pub fn GetObjectW(obj: HGDIOBJ, size: i32, out: *mut c_void) -> i32;
     pub fn GdiFlush() -> BOOL;
     pub fn CreateCompatibleDC(dc: HDC) -> HDC;
+    pub fn CreateCompatibleBitmap(dc: HDC, width: i32, height: i32) -> HGDIOBJ;
+    pub fn BitBlt(dc: HDC, x: i32, y: i32, w: i32, h: i32, src: HDC, sx: i32, sy: i32, op: u32) -> BOOL;
+    pub fn SaveDC(dc: HDC) -> i32;
+    pub fn RestoreDC(dc: HDC, saved: i32) -> BOOL;
     pub fn DeleteDC(dc: HDC) -> BOOL;
     pub fn SelectObject(dc: HDC, obj: HGDIOBJ) -> HGDIOBJ;
     pub fn DeleteObject(obj: HGDIOBJ) -> BOOL;

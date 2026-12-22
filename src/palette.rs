@@ -213,6 +213,11 @@ impl LeftOut {
         }
         self.tiles.iter().map(|&(col, row, _)| (self.from.rect.left + col as i32, self.from.rect.top + row as i32)).collect()
     }
+
+    /// The selection the tiles were left out of, in palette tiles.
+    pub fn selection(&self) -> RECT {
+        self.from.rect
+    }
 }
 
 unsafe fn shown_tab(palette: *const u8) -> i32 {

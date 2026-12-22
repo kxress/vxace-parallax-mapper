@@ -8,6 +8,7 @@
 
 use crate::layer_buttons::{add_tips, mix_white, Canvas};
 use crate::palette::{self, LeftOut};
+use crate::patch;
 use crate::sys::*;
 use crate::tileset::TILE;
 use std::cell::RefCell;
@@ -54,6 +55,8 @@ const SHADE: u32 = 0xa000_0000;
 const X_COLOR: u32 = 0xffff_5a46;
 /// How far the X is from the tile's edges.
 const X_INSET: i32 = 9;
+/// The width of the selection's frame, which is inside its tiles.
+const FRAME: i32 = 4;
 /// BLENDFUNCTION: source over, opaque but for the source's own alpha.
 const BLEND: u32 = u32::from_le_bytes([0, 0, 255, 1]);
 
@@ -64,10 +67,25 @@ static ON: AtomicBool = AtomicBool::new(false);
 static PALETTE: AtomicUsize = AtomicUsize::new(0);
 static WINDOW: AtomicUsize = AtomicUsize::new(0);
 static ORIG_PROC: AtomicUsize = AtomicUsize::new(0);
+/// The editor's imports, before install.
+static BEGIN_PAINT: AtomicUsize = AtomicUsize::new(0);
+static END_PAINT: AtomicUsize = AtomicUsize::new(0);
 static BUTTON_HOVER: AtomicBool = AtomicBool::new(false);
+
+type BeginPaintFn = unsafe extern "system" fn(HWND, *mut PAINTSTRUCT) -> HDC;
+type EndPaintFn = unsafe extern "system" fn(HWND, *const PAINTSTRUCT) -> BOOL;
+
+/// Where the palette paints while tiles are left out.
+struct Buffer {
+    dc: HDC,
+    bitmap: HGDIOBJ,
+    old: HGDIOBJ,
+    size: (i32, i32),
+}
 
 #[derive(Default)]
 struct State {
+    buffer: Option<Buffer>,
     out: LeftOut,
     /// While the mouse drags over the selection: whether it leaves tiles out
     /// or puts them back.
@@ -78,7 +96,7 @@ thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
 }
 
-/// Registers the button's window class.
+/// Registers the button's window class and takes over the editor's painting.
 pub unsafe fn install() {
     let name = wide(CLASS_NAME);
     let class = WNDCLASSW {
@@ -95,6 +113,16 @@ pub unsafe fn install() {
     };
     if RegisterClassW(&class) == 0 {
         crate::log!("could not register the tile picker button's window class");
+    }
+    // EndPaint first: without it, nothing would show the bitmap.
+    let Some(end) = patch::hook_import("user32.dll", "EndPaint", end_paint as EndPaintFn as usize) else {
+        crate::log!("the editor does not import EndPaint; left out tiles will not show");
+        return;
+    };
+    END_PAINT.store(end, Relaxed);
+    match patch::hook_import("user32.dll", "BeginPaint", begin_paint as BeginPaintFn as usize) {
+        Some(begin) => BEGIN_PAINT.store(begin, Relaxed),
+        None => crate::log!("the editor does not import BeginPaint; left out tiles will not show"),
     }
 }
 
@@ -169,12 +197,7 @@ unsafe extern "system" fn palette_proc(hwnd: HWND, msg: u32, wparam: usize, lpar
 unsafe fn before(hwnd: HWND, palette: *const u8, msg: u32, lparam: isize) -> bool {
     match msg {
         WM_PAINT => {
-            // The editor paints only what changed. Left out tiles are always
-            // painted whole, or they would get darker each time.
             forget_replaced(hwnd, palette);
-            for tile in with(|s| s.out.shown(palette)) {
-                InvalidateRect(hwnd, &tile_rect(hwnd, tile), 0);
-            }
             false
         }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if ON.load(Relaxed) => {
@@ -209,16 +232,61 @@ unsafe fn before(hwnd: HWND, palette: *const u8, msg: u32, lparam: isize) -> boo
 }
 
 unsafe fn after(hwnd: HWND, palette: *const u8, msg: u32) {
-    match msg {
-        WM_PAINT => {
-            let tiles = with(|s| s.out.shown(palette));
-            if !tiles.is_empty() {
-                mark(hwnd, &tiles);
-            }
-        }
-        WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEMOVE => forget_replaced(hwnd, palette),
-        _ => {}
+    if [WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE].contains(&msg) {
+        forget_replaced(hwnd, palette);
     }
+}
+
+/// The editor's BeginPaint. While tiles are left out, the palette paints to
+/// a bitmap, and `end_paint` copies it to the window with the marks on it.
+/// Marks drawn on the window itself would flicker.
+unsafe extern "system" fn begin_paint(hwnd: HWND, ps: *mut PAINTSTRUCT) -> HDC {
+    let screen = core::mem::transmute::<usize, BeginPaintFn>(BEGIN_PAINT.load(Relaxed))(hwnd, ps);
+    if screen.is_null() || hwnd as usize != WINDOW.load(Relaxed) {
+        return screen;
+    }
+    catch_unwind(AssertUnwindSafe(|| buffer(hwnd, screen))).ok().flatten().unwrap_or(screen)
+}
+
+unsafe fn buffer(hwnd: HWND, screen: HDC) -> Option<HDC> {
+    let palette = PALETTE.load(Relaxed) as *const u8;
+    with(|s| {
+        if s.buffer.is_some() || s.out.shown(palette).is_empty() {
+            return None;
+        }
+        let mut client = RECT::default();
+        GetClientRect(hwnd, &mut client);
+        let bitmap = CreateCompatibleBitmap(screen, client.right, client.bottom);
+        if bitmap.is_null() {
+            return None;
+        }
+        let dc = CreateCompatibleDC(screen);
+        let old = SelectObject(dc, bitmap);
+        BitBlt(dc, 0, 0, client.right, client.bottom, screen, 0, 0, SRCCOPY);
+        // The editor moves the origin by the scroll position.
+        SaveDC(dc);
+        s.buffer = Some(Buffer { dc, bitmap, old, size: (client.right, client.bottom) });
+        Some(dc)
+    })
+}
+
+unsafe extern "system" fn end_paint(hwnd: HWND, ps: *const PAINTSTRUCT) -> BOOL {
+    if hwnd as usize == WINDOW.load(Relaxed) && !ps.is_null() {
+        let _ = catch_unwind(AssertUnwindSafe(|| show_buffer(hwnd, (*ps).hdc)));
+    }
+    core::mem::transmute::<usize, EndPaintFn>(END_PAINT.load(Relaxed))(hwnd, ps)
+}
+
+unsafe fn show_buffer(hwnd: HWND, screen: HDC) {
+    let palette = PALETTE.load(Relaxed) as *const u8;
+    let Some((buffer, tiles, selection)) = with(|s| Some((s.buffer.take()?, s.out.shown(palette), s.out.selection()))) else { return };
+    RestoreDC(buffer.dc, -1);
+    mark(hwnd, buffer.dc, &tiles, selection);
+    // Windows clips this to the part of the window being painted.
+    BitBlt(screen, 0, 0, buffer.size.0, buffer.size.1, buffer.dc, 0, 0, SRCCOPY);
+    SelectObject(buffer.dc, buffer.old);
+    DeleteObject(buffer.bitmap);
+    DeleteDC(buffer.dc);
 }
 
 /// Drops the marks once the editor has filled the brush again.
@@ -253,9 +321,9 @@ unsafe fn tile_rect(hwnd: HWND, (x, y): (i32, i32)) -> RECT {
     RECT { left, top, right: left + T, bottom: top + T }
 }
 
-/// Draws the mark of a left out tile over each of `tiles`.
-unsafe fn mark(hwnd: HWND, tiles: &[(i32, i32)]) {
-    let dc = GetDC(hwnd);
+/// Draws the mark of a left out tile on `dc` over each of `tiles`, inside
+/// the frame the editor draws around `selection`.
+unsafe fn mark(hwnd: HWND, dc: HDC, tiles: &[(i32, i32)], selection: RECT) {
     let source = CreateCompatibleDC(dc);
     let mut bits = core::ptr::null_mut();
     let header = BITMAPINFOHEADER::top_down(T, T);
@@ -269,15 +337,17 @@ unsafe fn mark(hwnd: HWND, tiles: &[(i32, i32)]) {
             *pixel = if inside && cross { X_COLOR } else { SHADE };
         }
         let old = SelectObject(source, bitmap);
-        for &tile in tiles {
-            let r = tile_rect(hwnd, tile);
-            GdiAlphaBlend(dc, r.left, r.top, T, T, source, 0, 0, T, T, BLEND);
+        for &(x, y) in tiles {
+            let r = tile_rect(hwnd, (x, y));
+            let edge = |on: bool| if on { FRAME } else { 0 };
+            let (left, top) = (edge(x == selection.left), edge(y == selection.top));
+            let (w, h) = (T - left - edge(x + 1 == selection.right), T - top - edge(y + 1 == selection.bottom));
+            GdiAlphaBlend(dc, r.left + left, r.top + top, w, h, source, left, top, w, h, BLEND);
         }
         SelectObject(source, old);
     }
     DeleteObject(bitmap);
     DeleteDC(source);
-    ReleaseDC(hwnd, dc);
 }
 
 unsafe extern "system" fn button_proc(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> isize {
