@@ -446,11 +446,7 @@ pub fn set_tool(tool: Tool) {
         SENDING.store(true, Relaxed);
         unsafe { SendMessageW(frame, WM_COMMAND, EDITOR_MAP_MODE, 0) };
         SENDING.store(false, Relaxed);
-        if tool != Tool::Reference && overlay::shown() == (false, false) {
-            // The user may have forgotten that they are hidden, and then no
-            // object would show. Hidden again in the mode, they stay so.
-            overlay::show(true, true);
-        }
+        show_hidden_layers();
     }
     if tool == Tool::Reference {
         with(|m| m.show_references(true));
@@ -458,6 +454,15 @@ pub fn set_tool(tool: Tool) {
     // Paint shows the map's own tileset.
     crate::palette_view::redraw();
     overlay::redraw();
+}
+
+/// Shows the layers if both are hidden. The parallax mode does this when it
+/// starts: the user may have forgotten, and then no object would show. Hidden
+/// again in the mode, they stay so.
+fn show_hidden_layers() {
+    if overlay::shown() == (false, false) {
+        overlay::show(true, true);
+    }
 }
 
 /// True when the palette shows another tileset than the map's.
@@ -1018,6 +1023,10 @@ unsafe fn on_view_message(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) ->
         WM_LAYOUT => {
             let tagged = TAGGED.load(Relaxed);
             crate::palette_view::show_button(tagged);
+            if mode() {
+                // Back from a map that does not use the mapper.
+                show_hidden_layers();
+            }
             crate::toolbar::update();
             Some(0)
         }
