@@ -5,7 +5,7 @@
 
 use crate::fog_image::{FogImage, Pixels};
 use crate::sys::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -14,6 +14,8 @@ pub const TILE: usize = 32;
 const SHEETS: usize = 9;
 const A5: usize = 4;
 const B: usize = 5;
+/// The last tile ID a sprite can hold, the end of A5.
+const LAST_PLACEABLE: u16 = 1663;
 
 /// The tileset flag of tiles drawn above the player, the star in the
 /// database's passage tab.
@@ -28,6 +30,8 @@ pub struct Tileset {
     /// RPG::Tileset#flags, by tile ID.
     pub flags: Vec<u16>,
     sheets: Vec<Option<Pixels>>,
+    /// The tiles that cover less than half of their cell.
+    sparse: HashSet<u16>,
     /// Images of tile blocks already drawn, by `key`.
     images: HashMap<Vec<u16>, Arc<FogImage>>,
 }
@@ -51,7 +55,23 @@ impl Tileset {
                 Pixels::load(&path).map_err(|e| crate::log!("{}: {e}", path.display())).ok()
             })
             .collect();
+        self.sparse = (0..=LAST_PLACEABLE).filter(|&id| self.drawn_part(id).is_some_and(|n| n * 2 < TILE * TILE)).collect();
         crate::log!("tileset images {names:?}");
+    }
+
+    /// How many of tile `id`'s pixels are more opaque than not, so shadows
+    /// do not count. None for a tile this does not draw.
+    fn drawn_part(&self, id: u16) -> Option<usize> {
+        let (sheet, x, y) = source(id)?;
+        let sheet = self.sheets.get(sheet)?.as_ref()?;
+        let row = |y: usize| (x..x + TILE).filter(move |&x| x < sheet.width && y < sheet.height && sheet.data[y * sheet.width + x] >> 24 >= 128);
+        Some((y..y + TILE).map(|y| row(y).count()).sum())
+    }
+
+    /// True when tile `id` covers less than half of its cell, such as the
+    /// corner of a tree's block of tiles.
+    pub fn is_sparse(&self, id: u16) -> bool {
+        self.sparse.contains(&id)
     }
 
     /// True when `id` is a tile this draws.
@@ -171,7 +191,7 @@ impl Tileset {
             pixels.data.fill(0xff80_8080);
             Some(pixels)
         };
-        Tileset { names: vec![String::new(); SHEETS], flags, sheets: (0..SHEETS).map(|_| sheet()).collect(), images: HashMap::new() }
+        Tileset { names: vec![String::new(); SHEETS], flags, sheets: (0..SHEETS).map(|_| sheet()).collect(), images: HashMap::new(), sparse: HashSet::new() }
     }
 }
 
@@ -195,6 +215,24 @@ mod tests {
         assert_eq!(source(1536), Some((A5, 0, 0)));
         assert_eq!(source(1537), Some((A5, 32, 0)));
         assert_eq!(source(1663), Some((A5, 7 * 32, 15 * 32)));
+    }
+
+    #[test]
+    fn a_tile_that_covers_less_than_half_its_cell_is_sparse() {
+        let mut b = Pixels::new(512, 512);
+        // Tile 1 is half opaque, tile 2 one pixel less; tile 3 is a shadow.
+        for i in 0..TILE * TILE {
+            let (x, y) = (i % TILE, i / TILE);
+            let half = i < TILE * TILE / 2;
+            b.data[y * 512 + 32 + x] = if half { 0xff00_0000 } else { 0 };
+            b.data[y * 512 + 64 + x] = if half && i > 0 { 0xff00_0000 } else { 0 };
+            b.data[y * 512 + 96 + x] = 0x6000_0000;
+        }
+        let mut sheets: Vec<Option<Pixels>> = (0..SHEETS).map(|_| None).collect();
+        sheets[B] = Some(b);
+        let tileset = Tileset { sheets, ..Default::default() };
+        let sparse = |id| tileset.drawn_part(id).map(|n| n * 2 < TILE * TILE);
+        assert_eq!([1, 2, 3, 300].map(sparse), [Some(false), Some(true), Some(true), None]);
     }
 
     #[test]

@@ -78,6 +78,10 @@ Saving also records which placed tiles cover each cell of map 13, in `Data/Paral
 
 The game decides a cell's passage by its topmost tile without the star. A cell with a tree trunk blocks as the trunk tile does. A cell with only a tree top, or with no placed tile, is left to the map's own tiles.
 
+Placed tiles can overlap, so a passable tile that covers less than half of its cell doesn't decide, and the tile or map under it does. The empty corner of a tree leaves the trunk or the wall under it blocked. A tile that covers less than half of its cell still decides when it has a ladder, bush, counter, damage floor or terrain tag setting.
+
+The star and passage settings come from the tileset chosen in the map's Map Properties. Two tilesets can share an image and have different settings. If placed tiles ignore the star or the X, check that you set them in that tileset.
+
 The fourth toolbar button shows the passage of the placed tiles:
 
 | Cell | Shown |
@@ -85,7 +89,7 @@ The fourth toolbar button shows the passage of the placed tiles:
 | blocks every direction | red |
 | passable | blue |
 | blocks some directions | a red bar on each blocked side |
-| no placed tile, or only tiles with the star | nothing; the map's tiles decide |
+| no placed tile, or only tiles that don't decide | nothing; the map's tiles decide |
 
 The fourth button also shows the passage of the sprite you are placing, before you click.
 

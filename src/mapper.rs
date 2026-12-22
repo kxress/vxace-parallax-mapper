@@ -214,7 +214,7 @@ pub fn passage(map_id: i32, flags: &[u16], width: usize, height: usize) -> Vec<O
     with(|m| {
         let placed = m.maps.get(&map_id).map_or(&[][..], |s| s.sprites.as_slice());
         let all: Vec<&Sprite> = placed.iter().chain(m.ghost.as_ref()).collect();
-        passage::passage(&passage::cells(&all, flags, width, height), flags)
+        passage::passage(&passage::cells(&all, flags, width, height), flags, |id| m.tileset.is_sparse(id))
     })
 }
 
@@ -981,13 +981,16 @@ fn save_map(id: i32, list: &[Sprite], dirty: bool, stored: Option<&str>) -> Resu
         .collect();
     let all: Vec<&Sprite> = list.iter().collect();
     let cells = passage::cells_table(&passage::cells(&all, &flags, width, height), width, height);
+    let mut sparse: Vec<u16> = cells.iter().flat_map(|t| &t.data).copied().filter(|&id| tileset.is_sparse(id)).collect();
+    sparse.sort_unstable();
+    sparse.dedup();
     // The note loses the blocks of the last save and gets the new ones at
     // its end, with ids after the other fogs'.
     let ours = format!(r#"(?:\r?\n)?<fog effect>(?:[^<]|<[^\/])*?name: *"Parallax{id:03}_(?:Below|Above)"(?:[^<]|<[^\/])*<\/fog effect>"#);
     ruby(&format!(
         r#"begin; m = $parallax_mapper_map; n = m.note.to_s.gsub(/{ours}/i, ''); top = n.scan(/<fog effect>((?:[^<]|<[^\/])*)<\/fog effect>/i).map {{ |b| b[0][/id: *(\d+)/i, 1].to_i }}.max || 0; b = [{blocks}]; unless b.empty?; n += "\r\n" unless n.empty? || n.end_with?("\n"); n += b.join("\r\n"); end; m.note = n; save_data(m, sprintf('Data/Map%03d.rvdata2', {id})); {save}; 'ok'; rescue Exception => e; '!' + e.message.to_s; ensure; $parallax_mapper_map = nil; end"#,
         blocks = blocks.join(", "),
-        save = sprites::save_code(id, list, &signature, cells.as_ref()),
+        save = sprites::save_code(id, list, &signature, cells.as_ref(), &sparse),
     ))?;
     for path in emptied {
         std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;

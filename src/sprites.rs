@@ -2,22 +2,24 @@
 // Data/ParallaxNNN.rvdata2, which Ruby reads and writes with Marshal like
 // the editor's own data:
 //
-//   {'version' => 3, 'signature' => '5f0c…', 'sprites' => [{'x' => 40,
+//   {'version' => 4, 'signature' => '5f0c…', 'sprites' => [{'x' => 40,
 //     'y' => 8, 'width' => 2, 'height' => 1, 'group' => 0,
-//     'tiles' => [[0, 0, 5], [0, 0, 6]]}], 'cells' => <Table>}
+//     'tiles' => [[0, 0, 5], [0, 0, 6]]}], 'cells' => <Table>,
+//     'sparse' => [5]}
 //
 // x and y are the top left corner in map pixels. `group` is 0, or a number
 // the sprite shares with the others of its group. `tiles` holds the map
 // layer 0 to 2 tile IDs of each tile, row by row. `cells` is what the game
-// script reads: the tile IDs in each map cell, see passage::cells. The
-// signature tells whether the tileset changed since the save, see
-// `signature`. Version 2 files have no groups. Version 1 files also had a
+// script reads: the tile IDs in each map cell, see passage::cells. `sparse`
+// is for the script too: the IDs in `cells` that cover less than half of
+// their cell. The signature tells whether the tileset changed since the
+// save, see `signature`. Version 3 files have no `sparse`. Version 2 files have no groups. Version 1 files also had a
 // `layer` for each sprite, which is now read from the tileset's flags.
 
 use crate::passage::Table;
 use crate::tileset::{is_star, placeable, Tile, TILE};
 
-const VERSION: i32 = 3;
+const VERSION: i32 = 4;
 /// How many changes undo keeps per map.
 const UNDO_LIMIT: usize = 200;
 
@@ -127,6 +129,8 @@ pub fn signature(sprites: &[Sprite], names: &[String], flags: &[u16]) -> String 
             hash = (hash ^ b as u64).wrapping_mul(0x0100_0000_01b3);
         }
     };
+    // A file of an older version is saved again.
+    add(&VERSION.to_le_bytes());
     add(names.join("|").as_bytes());
     for id in ids {
         add(&id.to_le_bytes());
@@ -174,9 +178,9 @@ pub fn parse(text: &str) -> Result<MapSprites, String> {
     Ok(MapSprites { sprites, signature: Some(signature.to_string()), ..Default::default() })
 }
 
-/// Ruby code that saves `sprites` as map `map_id`'s file, with `signature`
-/// and `cells`.
-pub fn save_code(map_id: i32, sprites: &[Sprite], signature: &str, cells: Option<&Table>) -> String {
+/// Ruby code that saves `sprites` as map `map_id`'s file, with `signature`,
+/// `cells` and `sparse`.
+pub fn save_code(map_id: i32, sprites: &[Sprite], signature: &str, cells: Option<&Table>, sparse: &[u16]) -> String {
     let sprites: Vec<String> = sprites
         .iter()
         .map(|s| {
@@ -186,7 +190,7 @@ pub fn save_code(map_id: i32, sprites: &[Sprite], signature: &str, cells: Option
         .collect();
     let cells = cells.map_or("nil".to_string(), |t| format!("Table._load(['{}'].pack('H*'))", t.to_hex()));
     format!(
-        "save_data({{'version'=>{VERSION},'signature'=>'{signature}','sprites'=>[{}],'cells'=>{cells}}}, '{}')",
+        "save_data({{'version'=>{VERSION},'signature'=>'{signature}','sprites'=>[{}],'cells'=>{cells},'sparse'=>{sparse:?}}}, '{}')",
         sprites.join(","),
         file(map_id)
     )
@@ -216,11 +220,11 @@ mod tests {
     #[test]
     fn save_code_writes_the_documented_hash() {
         assert_eq!(
-            save_code(7, &[Sprite { group: 2, ..sprite(40) }], "ab", None),
-            "save_data({'version'=>3,'signature'=>'ab','sprites'=>[{'x'=>40,'y'=>-3,'width'=>2,'height'=>1,'group'=>2,'tiles'=>[[0,0,5],[1536,0,6]]}],'cells'=>nil}, 'Data/Parallax007.rvdata2')"
+            save_code(7, &[Sprite { group: 2, ..sprite(40) }], "ab", None, &[5, 6]),
+            "save_data({'version'=>4,'signature'=>'ab','sprites'=>[{'x'=>40,'y'=>-3,'width'=>2,'height'=>1,'group'=>2,'tiles'=>[[0,0,5],[1536,0,6]]}],'cells'=>nil,'sparse'=>[5, 6]}, 'Data/Parallax007.rvdata2')"
         );
         let cells = Table { xsize: 1, ysize: 1, zsize: 1, data: vec![5] };
-        assert!(save_code(7, &[], "", Some(&cells)).contains("'cells'=>Table._load(['"));
+        assert!(save_code(7, &[], "", Some(&cells), &[]).contains("'cells'=>Table._load(['"));
     }
 
     #[test]

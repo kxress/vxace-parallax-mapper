@@ -7,6 +7,11 @@
 // the star.
 //
 // A sprite's tile counts for one cell, the one its center is in.
+//
+// RPG Maker replaces a tile painted over another, but sprites overlap, and
+// what shows through a sprite's tile is still there. So a passable tile that
+// covers less than half of its cell does not decide: a tree's empty corner
+// leaves the trunk or the wall under it blocked.
 
 use crate::sprites::{draw_order, Sprite};
 use crate::tileset::{is_star, placeable, STAR, TILE};
@@ -14,6 +19,10 @@ use crate::tileset::{is_star, placeable, STAR, TILE};
 /// Every direction blocked. Bit 1 is down, 2 left, 4 right and 8 up, as in
 /// the tileset's flags.
 pub const BLOCKED: u8 = 0xf;
+/// The flags the player notices: blocked directions, the star, ladder, bush,
+/// counter, damage floor and terrain tag. The others are for vehicles. The
+/// game script has the same number.
+const NOTICED: u16 = 0xf1ff;
 
 /// An RGSS Table. Table#_dump writes the number of dimensions, the x, y and
 /// z sizes and the element count as 32-bit integers, then the elements as
@@ -93,9 +102,11 @@ pub fn cells_table(cells: &[Vec<u16>], width: usize, height: usize) -> Option<Ta
 
 /// The directions the sprites' tiles in each of `cells` block in game.
 /// None for a cell they leave to the map's tiles: one with no tile, or only
-/// tiles with the star. `flags` are the tileset's.
-pub fn passage(cells: &[Vec<u16>], flags: &[u16]) -> Vec<Option<u8>> {
-    let decides = |ids: &Vec<u16>| ids.iter().map(|&id| flags.get(id as usize).copied().unwrap_or(STAR)).find(|f| f & STAR == 0);
+/// tiles that do not decide. `flags` are the tileset's, and `sparse` tells
+/// whether a tile covers less than half of its cell.
+pub fn passage(cells: &[Vec<u16>], flags: &[u16], sparse: impl Fn(u16) -> bool) -> Vec<Option<u8>> {
+    let flag = |id: u16| flags.get(id as usize).copied().unwrap_or(STAR);
+    let decides = |ids: &Vec<u16>| ids.iter().filter(|&&id| flag(id) & NOTICED != 0 || !sparse(id)).map(|&id| flag(id)).find(|f| f & STAR == 0);
     cells.iter().map(|ids| decides(ids).map(|f| (f & BLOCKED as u16) as u8)).collect()
 }
 
@@ -165,6 +176,18 @@ mod tests {
         // A tree top leaves the cell to the map; a passable tile, a plank or
         // a trunk under it decides.
         let cells = vec![vec![10], vec![], vec![2048], vec![10, 30, 18], vec![10, 18, 30]];
-        assert_eq!(passage(&cells, &flags), [None, None, Some(0), Some(0x1), Some(BLOCKED)]);
+        assert_eq!(passage(&cells, &flags, |_| false), [None, None, Some(0), Some(0x1), Some(BLOCKED)]);
+    }
+
+    #[test]
+    fn a_passable_tile_that_covers_little_does_not_decide() {
+        let mut flags = flags();
+        // Tile 40 is a tree's empty corner, 41 tall grass, both sparse. 42
+        // only stops ships.
+        flags[41] = 0x40;
+        flags[42] = 0x400;
+        let sparse = |id| [18, 40, 41, 42].contains(&id);
+        let cells = vec![vec![40, 18], vec![40], vec![42, 18], vec![41, 18], vec![43, 18]];
+        assert_eq!(passage(&cells, &flags, sparse), [Some(BLOCKED), None, Some(BLOCKED), Some(0), Some(0)]);
     }
 }
