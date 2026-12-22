@@ -2,11 +2,12 @@
 // how the selected one shows. It closes when the user clicks anywhere else.
 
 use crate::fog_image::FogImage;
+use crate::icons::{self, Icon};
 use crate::mapper::{self, Tool};
 use crate::references::OPACITY;
 use crate::sys::*;
 use crate::toolbar;
-use crate::ui::{self, register, Canvas, Font, Icon};
+use crate::ui::{self, register, Canvas, Font};
 use std::cell::Cell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
@@ -144,7 +145,7 @@ fn render(images: &[Image], selected: Option<usize>, opacity: u8, hover: Option<
                     c.round_rect(left, top, wide, high, 3.0, 0xfff4dc, 0xffe3ab);
                     c.round_frame(left, top, wide, high, 3.0, 0xdcb679);
                 }
-                ui::icon(&mut c, Icon::Delete, x + 4, y + 4, true);
+                icons::draw(&mut c, Icon::Delete, x + 4, y + 4, true);
             }
             Part::Opacity => {
                 let middle = y + h / 2;
@@ -162,7 +163,7 @@ fn render(images: &[Image], selected: Option<usize>, opacity: u8, hover: Option<
                 c.round_rect(left, top, wide, high, 3.0, from, to);
                 c.round_frame(left, top, wide, high, 3.0, edge);
                 let (icon, label) = BUTTONS.iter().find(|b| b.0 == part).map_or((Icon::AddPicture, "Add image..."), |b| (b.1, b.2));
-                ui::icon(&mut c, icon, x + 6, y + 5, true);
+                icons::draw(&mut c, icon, x + 6, y + 5, true);
                 c.text(x + 26, y + h / 2, label, Font::Normal, ui::TEXT);
                 if part == Part::Add && !images.is_empty() {
                     c.fill(PAD, y - 9, INNER, 1, 0xc9d9ee);
@@ -191,7 +192,7 @@ thread_local! {
 }
 
 pub unsafe fn install() {
-    register(CLASS_NAME, window_proc);
+    register(CLASS_NAME, 0, window_proc);
 }
 
 /// True when the press that the caller handles closed the panel.

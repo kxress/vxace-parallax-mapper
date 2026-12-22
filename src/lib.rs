@@ -6,6 +6,7 @@
 // mapper's sprites when the editor saves.
 #![allow(non_snake_case)]
 
+mod commands;
 mod fog_image;
 mod fog_note;
 mod forward;
@@ -14,8 +15,11 @@ mod help;
 mod hints;
 mod history;
 mod hotkeys;
+mod icons;
 mod log;
 mod mapper;
+mod menu;
+mod menu_bar;
 mod native;
 mod native_undo;
 mod overlay;
@@ -101,6 +105,8 @@ pub unsafe extern "C" fn RGSSInitialize3(_module: HMODULE) -> usize {
     if overlay::install() {
         hotkeys::install();
         native::install();
+        menu::install();
+        menu_bar::install();
         toolbar::install();
         palette_view::install();
         reference_panel::install();

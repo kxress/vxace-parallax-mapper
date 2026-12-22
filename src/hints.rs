@@ -1,6 +1,5 @@
-// What the status bar says while one of the mapper's tools is on: what is
-// going on, and the keys that nobody would guess. With the editor's own tools
-// it only names what was undone or redone, which can be anywhere on the map.
+// What the status bar says in the parallax mode: what is going on, and the
+// keys that nobody would guess. In the editor's own modes it only names what was undone or redone, which can be anywhere on the map.
 
 use crate::mapper::{objects, Brush, Status, Tool};
 
@@ -10,7 +9,7 @@ pub fn text(s: &Status) -> String {
     if let Some(note) = &s.note {
         return note.clone();
     }
-    if !s.tagged || s.tool == Tool::Paint {
+    if !s.mode() {
         return String::new();
     }
     let grid = if s.snap { "Shift: off the grid" } else { "Shift: on the grid" };
@@ -28,7 +27,7 @@ pub fn text(s: &Status) -> String {
         add(&format!("{} selected", objects(s.selected)));
     } else if s.tool == Tool::Place {
         match s.brush {
-            Brush::Autotile => add("Autotiles only go on the grid. Paint them with the pencil."),
+            Brush::Autotile => add("Autotiles only go on the grid. F5: paint them in Map mode"),
             Brush::Region => add("F5: back to the tiles"),
             Brush::None => add("Select tiles in the palette"),
             Brush::Tiles(w, h) => {
@@ -90,7 +89,7 @@ mod tests {
         assert!(text(&Status { snap: true, ..placing.clone() }).contains("Shift: off the grid"));
         assert!(text(&Status { other_tileset: true, tileset: "010: Snow".into(), ..placing.clone() }).starts_with("Placing 3 \u{d7} 5 tiles from 010: Snow"));
         assert!(!text(&Status { brush: Brush::Tiles(1, 1), ..placing.clone() }).contains("leave it out"));
-        assert!(text(&Status { brush: Brush::Autotile, ..placing }).contains("pencil"));
+        assert!(text(&Status { brush: Brush::Autotile, ..placing }).contains("F5"));
         let two = Status { tagged: true, tool: Tool::Select, selected: 2, ..Default::default() };
         assert!(text(&two).starts_with("2 objects   |   Ctrl+G: group"));
         let group = Status { groups: 1, whole_group: true, ..two };

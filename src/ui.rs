@@ -1,11 +1,10 @@
 // This DLL's own windows: their classes and tooltips, and what they draw,
-// which is shapes with smooth edges, text, the icons and the keys of
-// shortcuts, in the colors of the editor's toolbars.
+// which is shapes with smooth edges, text and the keys of shortcuts, in the
+// colors of the editor's toolbars. The icons are in icons.rs.
 
 use crate::fog_image::Pixels;
 use crate::sys::*;
 use std::cell::RefCell;
-use std::sync::OnceLock;
 
 /// Colors, as 0xRRGGBB.
 pub const TEXT: u32 = 0x1e395b;
@@ -14,10 +13,6 @@ pub const TEXT_OFF: u32 = 0x9aabc0;
 pub const BORDER: u32 = 0x7f9dc4;
 pub const INK: u32 = 0x27486f;
 pub const BLUE: u32 = 0x5b9bdf;
-pub const BLUE_LIGHT: u32 = 0xa9cdf4;
-pub const ORANGE: u32 = 0xef8b34;
-pub const RED: u32 = 0xd23a2a;
-pub const GREEN: u32 = 0x3f9c4a;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Font {
@@ -42,11 +37,11 @@ fn font(font: Font) -> HGDIOBJ {
     })
 }
 
-/// Registers a window class of this DLL's.
-pub unsafe fn register(name: &str, proc: WNDPROC) -> bool {
+/// Registers a window class of this DLL's, with the CS_ styles `style`.
+pub unsafe fn register(name: &str, style: u32, proc: WNDPROC) -> bool {
     let wide_name = wide(name);
     let class = WNDCLASSW {
-        style: 0,
+        style,
         wnd_proc: proc,
         cls_extra: 0,
         wnd_extra: 0,
@@ -197,6 +192,13 @@ impl Canvas {
         }
     }
 
+    /// Mixes `alpha` of `color` into a pixel.
+    pub fn blend(&mut self, x: i32, y: i32, color: u32, alpha: f32) {
+        if let Some(p) = self.pixel(x, y) {
+            *p = mix(*p, color, alpha);
+        }
+    }
+
     /// Fills rows from color `top` to color `bottom`.
     pub fn gradient(&mut self, x: i32, y: i32, w: i32, h: i32, top: u32, bottom: u32) {
         for row in 0..h {
@@ -213,14 +215,12 @@ impl Canvas {
 
     /// Fills the shape whose signed distance is `distance`, in the pixels
     /// from (`x`, `y`) to (`right`, `bottom`), with smooth edges.
-    fn shape(&mut self, (x, y, right, bottom): (f32, f32, f32, f32), color: impl Fn(f32) -> u32, alpha: f32, distance: impl Fn(f32, f32) -> f32) {
+    fn shape(&mut self, (x, y, right, bottom): (f32, f32, f32, f32), color: impl Fn(f32) -> u32, distance: impl Fn(f32, f32) -> f32) {
         for py in (y - 1.0).floor() as i32..=(bottom + 1.0).ceil() as i32 {
             for px in (x - 1.0).floor() as i32..=(right + 1.0).ceil() as i32 {
-                let cover = (0.5 - distance(px as f32 + 0.5, py as f32 + 0.5)).clamp(0.0, 1.0) * alpha;
+                let cover = (0.5 - distance(px as f32 + 0.5, py as f32 + 0.5)).clamp(0.0, 1.0);
                 if cover > 0.0 {
-                    if let Some(p) = self.pixel(px, py) {
-                        *p = mix(*p, color(py as f32), cover);
-                    }
+                    self.blend(px, py, color(py as f32), cover);
                 }
             }
         }
@@ -229,11 +229,11 @@ impl Canvas {
     /// A rectangle with corners of radius `r`, filled from `top` to
     /// `bottom`.
     pub fn round_rect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, top: u32, bottom: u32) {
-        self.shape((x, y, x + w, y + h), |py| mix(top, bottom, ((py - y) / h).clamp(0.0, 1.0)), 1.0, |px, py| round_distance(px, py, x, y, w, h, r));
+        self.shape((x, y, x + w, y + h), |py| mix(top, bottom, ((py - y) / h).clamp(0.0, 1.0)), |px, py| round_distance(px, py, x, y, w, h, r));
     }
 
     pub fn round_frame(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, color: u32) {
-        self.shape((x, y, x + w, y + h), |_| color, 1.0, |px, py| (round_distance(px, py, x + 0.5, y + 0.5, w - 1.0, h - 1.0, r)).abs() - 0.5);
+        self.shape((x, y, x + w, y + h), |_| color, |px, py| (round_distance(px, py, x + 0.5, y + 0.5, w - 1.0, h - 1.0, r)).abs() - 0.5);
     }
 
     /// A slider `w` pixels wide with its left at `x`, at `part` of its way.
@@ -342,262 +342,6 @@ fn round_distance(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32, r: f32) -> f
     dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - r
 }
 
-fn line_distance(px: f32, py: f32, (ax, ay): (f32, f32), (bx, by): (f32, f32)) -> f32 {
-    let (dx, dy) = (bx - ax, by - ay);
-    let along = (((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy).max(1e-6)).clamp(0.0, 1.0);
-    (px - ax - dx * along).hypot(py - ay - dy * along)
-}
-
-fn polygon_distance(px: f32, py: f32, points: &[(f32, f32)]) -> f32 {
-    let mut distance = f32::MAX;
-    let mut inside = false;
-    for (i, &a) in points.iter().enumerate() {
-        let b = points[(i + 1) % points.len()];
-        distance = distance.min(line_distance(px, py, a, b));
-        if (a.1 > py) != (b.1 > py) && px < a.0 + (py - a.1) * (b.0 - a.0) / (b.1 - a.1) {
-            inside = !inside;
-        }
-    }
-    if inside { -distance } else { distance }
-}
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Icon {
-    Paint,
-    Place,
-    Select,
-    Lasso,
-    Grid,
-    Redo,
-    Group,
-    Ungroup,
-    Delete,
-    Below,
-    Above,
-    Blocked,
-    More,
-    Picture,
-    AddPicture,
-    Cover,
-    Actual,
-    Move,
-    Done,
-}
-
-/// Draws on a square of 16 by 16 at (`x`, `y`).
-struct Pen<'a> {
-    canvas: &'a mut Canvas,
-    x: f32,
-    y: f32,
-    alpha: f32,
-}
-
-type Point = (f32, f32);
-
-impl Pen<'_> {
-    fn at(&self, (x, y): Point) -> Point {
-        (self.x + x, self.y + y)
-    }
-
-    fn line(&mut self, points: &[Point], width: f32, color: u32) {
-        let points: Vec<Point> = points.iter().map(|&p| self.at(p)).collect();
-        let bounds = bounds(&points, width);
-        // One shape for the whole line, so that its joints do not show.
-        let distance = |px, py| points.windows(2).map(|w| line_distance(px, py, w[0], w[1])).fold(f32::MAX, f32::min) - width / 2.0;
-        self.canvas.shape(bounds, |_| color, self.alpha, distance);
-    }
-
-    fn polygon(&mut self, points: &[Point], fill: u32, edge: u32) {
-        let points: Vec<Point> = points.iter().map(|&p| self.at(p)).collect();
-        self.canvas.shape(bounds(&points, 1.0), |_| fill, self.alpha, |px, py| polygon_distance(px, py, &points));
-        self.canvas.shape(bounds(&points, 1.0), |_| edge, self.alpha, |px, py| polygon_distance(px, py, &points).abs() - 0.55);
-    }
-
-    fn square(&mut self, x: f32, y: f32, size: f32, fill: u32, edge: u32) {
-        self.polygon(&[(x, y), (x + size, y), (x + size, y + size), (x, y + size)], fill, edge);
-    }
-
-    fn circle(&mut self, center: Point, r: f32, color: u32) {
-        let (cx, cy) = self.at(center);
-        self.canvas.shape((cx - r, cy - r, cx + r, cy + r), |_| color, self.alpha, |px, py| (px - cx).hypot(py - cy) - r);
-    }
-
-    fn arc(&mut self, center: Point, (rx, ry): Point, from: f32, to: f32, width: f32, color: u32) {
-        let steps = 24;
-        let angle = |i: i32| (from + (to - from) * i as f32 / steps as f32).to_radians();
-        let points: Vec<Point> = (0..=steps).map(|i| (center.0 + rx * angle(i).cos(), center.1 + ry * angle(i).sin())).collect();
-        self.line(&points, width, color);
-    }
-
-    /// The two stacked layers, with one or none of them lit.
-    fn layers(&mut self, lit: Icon) {
-        for (layer, y) in [(Icon::Below, 10.3), (Icon::Above, 5.4)] {
-            let (fill, edge) = if layer == lit { (BLUE, INK) } else { (0xf1f5fb, 0x8796ab) };
-            self.polygon(&[(1.4, y), (8.0, y - 3.7), (14.6, y), (8.0, y + 3.7)], fill, edge);
-        }
-    }
-
-    fn forward_arrow(&mut self) {
-        let m = |(x, y): Point| (16.0 - x, y);
-        let arc: Vec<Point> = (0..=20).map(|i| (-90.0 + 200.0 * i as f32 / 20.0_f32).to_radians()).map(|a: f32| m((8.6 + 4.2 * a.cos(), 8.8 + 3.8 * a.sin()))).collect();
-        self.line(&arc, 1.9, INK);
-        self.line(&[m((8.6, 5.0)), m((4.6, 5.0))], 1.9, INK);
-        self.polygon(&[m((5.6, 1.6)), m((1.6, 5.0)), m((5.6, 8.4))], INK, INK);
-    }
-}
-
-fn bounds(points: &[Point], width: f32) -> (f32, f32, f32, f32) {
-    let min = |f: fn(&Point) -> f32| points.iter().map(f).fold(f32::MAX, f32::min) - width;
-    let max = |f: fn(&Point) -> f32| points.iter().map(f).fold(f32::MIN, f32::max) + width;
-    (min(|p| p.0), min(|p| p.1), max(|p| p.0), max(|p| p.1))
-}
-
-/// The side of the editor's toolbar icons.
-const NATIVE: usize = 16;
-/// The file with the editor's images, the number of the one with the
-/// toolbar's icons side by side, and the place of Undo in it.
-const IMAGES: &str = "RPGVXAceENU.dll";
-const TOOLBAR_IMAGE: usize = 5002;
-const UNDO_ICON: usize = 7;
-
-/// The editor's Undo icon, as rows of 0xAARRGGBB, or None when it is not
-/// there.
-unsafe fn native_undo_icon() -> Option<Vec<u32>> {
-    let bitmap = LoadImageW(GetModuleHandleW(wide(IMAGES).as_ptr()), TOOLBAR_IMAGE as *const u16, IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION);
-    let mut dib: DIBSECTION = core::mem::zeroed();
-    let size = core::mem::size_of::<DIBSECTION>() as i32;
-    if bitmap.is_null() || GetObjectW(bitmap, size, &mut dib as *mut _ as *mut _) != size {
-        return None;
-    }
-    let (width, height) = (dib.bm.bm_width as usize, dib.bm.bm_height as usize);
-    let fits = dib.bm.bm_bits_pixel == 32 && height == NATIVE && width >= (UNDO_ICON + 1) * NATIVE;
-    let pixels = fits.then(|| {
-        // Its rows go from the bottom up.
-        let row = |y: usize| core::slice::from_raw_parts((dib.bm.bm_bits as *const u32).add((height - 1 - y) * width + UNDO_ICON * NATIVE), NATIVE);
-        (0..NATIVE).flat_map(|y| row(y).to_vec()).collect()
-    });
-    DeleteObject(bitmap);
-    pixels
-}
-
-/// `icon`, one of the editor's, facing the other way. Its shadow stays below
-/// it on the right, like those of the others.
-fn mirrored(icon: &[u32]) -> Vec<u32> {
-    let solid = |x: usize, y: usize| icon[y * NATIVE + NATIVE - 1 - x] >> 24 == 0xff;
-    let shadow = icon.iter().copied().find(|p| (1..0xff).contains(&(p >> 24))).unwrap_or(0);
-    let pixel = |(x, y): (usize, usize)| match () {
-        _ if solid(x, y) => icon[y * NATIVE + NATIVE - 1 - x],
-        _ if x > 0 && y > 0 && solid(x - 1, y - 1) => shadow,
-        _ => 0,
-    };
-    (0..NATIVE * NATIVE).map(|i| pixel((i % NATIVE, i / NATIVE))).collect()
-}
-
-/// Draws `icon` with its top left corner at (`x`, `y`), faint when `on` is
-/// false.
-pub fn icon(canvas: &mut Canvas, icon: Icon, x: i32, y: i32, on: bool) {
-    static REDO: OnceLock<Option<Vec<u32>>> = OnceLock::new();
-    if icon == Icon::Redo {
-        if let Some(image) = REDO.get_or_init(|| unsafe { native_undo_icon() }.map(|undo| mirrored(&undo))) {
-            for (i, &pixel) in image.iter().enumerate() {
-                let alpha = (pixel >> 24) as f32 / 255.0 * if on { 1.0 } else { 0.5 };
-                // The editor's own icons are a pixel lower than the others.
-                if let Some(p) = canvas.pixel(x + (i % NATIVE) as i32, y + 1 + (i / NATIVE) as i32) {
-                    *p = mix(*p, pixel & 0xff_ffff, alpha);
-                }
-            }
-            return;
-        }
-    }
-    let mut p = Pen { canvas, x: x as f32, y: y as f32, alpha: if on { 1.0 } else { 0.3 } };
-    match icon {
-        Icon::Paint => {
-            p.polygon(&[(3.6, 9.4), (10.9, 2.1), (13.9, 5.1), (6.6, 12.4)], 0xf7c653, INK);
-            p.polygon(&[(3.6, 9.4), (6.6, 12.4), (2.2, 13.8)], 0xfbe6c4, INK);
-            p.line(&[(9.3, 3.7), (12.3, 6.7)], 1.0, INK);
-        }
-        Icon::Place => {
-            p.square(1.6, 5.4, 9.0, BLUE_LIGHT, INK);
-            p.line(&[(6.1, 5.9), (6.1, 13.9)], 0.9, BLUE);
-            p.line(&[(2.1, 9.9), (10.1, 9.9)], 0.9, BLUE);
-            p.circle((11.4, 4.6), 4.6, 0xffffff);
-            p.circle((11.4, 4.6), 3.9, GREEN);
-            p.line(&[(9.4, 4.6), (13.4, 4.6)], 1.5, 0xffffff);
-            p.line(&[(11.4, 2.6), (11.4, 6.6)], 1.5, 0xffffff);
-        }
-        Icon::Select => p.polygon(&[(3.6, 1.6), (3.6, 12.8), (6.4, 10.3), (8.3, 14.4), (10.4, 13.4), (8.5, 9.5), (12.2, 9.2)], 0xffffff, INK),
-        Icon::Lasso => {
-            p.arc((8.3, 6.2), (6.0, 4.1), 0.0, 360.0, 1.7, 0xa8703a);
-            p.arc((3.2, 11.9), (2.6, 2.6), -70.0, 60.0, 1.7, 0xa8703a);
-            p.circle((5.3, 9.6), 1.6, 0x7d4f22);
-        }
-        Icon::Grid => {
-            p.square(2.0, 2.0, 12.0, 0xf6f9fd, INK);
-            p.square(6.0, 6.0, 4.0, ORANGE, ORANGE);
-            for at in [6.0, 10.0] {
-                p.line(&[(at, 2.0), (at, 14.0)], 0.9, INK);
-                p.line(&[(2.0, at), (14.0, at)], 0.9, INK);
-            }
-        }
-        Icon::Redo => p.forward_arrow(),
-        Icon::Group | Icon::Ungroup => {
-            let apart = if icon == Icon::Ungroup { 1.4 } else { 0.0 };
-            p.square(3.6 - apart, 3.6 - apart, 5.6, BLUE_LIGHT, INK);
-            p.square(6.8 + apart, 6.8 + apart, 5.6, 0xfbc48b, INK);
-            if icon == Icon::Group {
-                for (x, y, dx, dy) in [(0.9, 0.9, 1.0, 1.0), (15.1, 0.9, -1.0, 1.0), (0.9, 15.1, 1.0, -1.0), (15.1, 15.1, -1.0, -1.0)] {
-                    p.line(&[(x + 3.0 * dx, y), (x, y), (x, y + 3.0 * dy)], 1.4, ORANGE);
-                }
-            }
-        }
-        Icon::Delete => {
-            p.line(&[(3.6, 3.6), (12.4, 12.4)], 2.4, RED);
-            p.line(&[(12.4, 3.6), (3.6, 12.4)], 2.4, RED);
-        }
-        Icon::Below | Icon::Above => p.layers(icon),
-        Icon::Blocked => {
-            p.circle((8.0, 8.0), 6.5, RED);
-            p.circle((8.0, 8.0), 4.5, 0xfdeceb);
-            p.line(&[(4.4, 4.4), (11.6, 11.6)], 2.0, RED);
-        }
-        Icon::Picture | Icon::AddPicture => {
-            let small = icon == Icon::AddPicture;
-            let (x, y, w, h) = if small { (1.2, 4.6, 11.6, 9.4) } else { (1.4, 2.6, 13.2, 10.8) };
-            p.polygon(&[(x, y), (x + w, y), (x + w, y + h), (x, y + h)], 0xf3f8ff, INK);
-            p.circle((x + 3.2, y + 3.0), 1.5, ORANGE);
-            p.polygon(&[(x + 1.2, y + h - 1.2), (x + 5.2, y + 4.4), (x + 7.6, y + h - 3.2), (x + 9.0, y + h - 4.6), (x + w - 1.2, y + h - 1.2)], 0x8cc08f, 0x4d8a54);
-            if small {
-                p.circle((11.6, 4.4), 4.4, 0xffffff);
-                p.circle((11.6, 4.4), 3.7, GREEN);
-                p.line(&[(9.7, 4.4), (13.5, 4.4)], 1.4, 0xffffff);
-                p.line(&[(11.6, 2.5), (11.6, 6.3)], 1.4, 0xffffff);
-            }
-        }
-        Icon::Cover => {
-            p.square(1.8, 1.8, 12.4, 0xf6f9fd, INK);
-            for (x, y, d) in [(4.0, 4.0, 1.0), (12.0, 12.0, -1.0)] {
-                p.line(&[(x + 3.6 * d, y), (x, y), (x, y + 3.6 * d)], 1.4, BLUE);
-                p.line(&[(x, y), (x + 3.4 * d, y + 3.4 * d)], 1.4, BLUE);
-            }
-        }
-        Icon::Actual => {
-            p.square(1.8, 1.8, 12.4, 0xf6f9fd, 0x9aabc0);
-            p.square(1.8, 1.8, 7.6, BLUE_LIGHT, BLUE);
-            p.line(&[(1.8, 9.4), (1.8, 1.8), (9.4, 1.8)], 2.0, INK);
-        }
-        Icon::Move => {
-            p.line(&[(8.0, 3.0), (8.0, 13.0)], 1.5, INK);
-            p.line(&[(3.0, 8.0), (13.0, 8.0)], 1.5, INK);
-            for (dx, dy) in [(0.0, 1.0), (0.0, -1.0), (1.0, 0.0), (-1.0, 0.0)] {
-                let at = |along: f32, across: f32| (8.0 + dx * along + dy * across, 8.0 + dy * along + dx * across);
-                p.polygon(&[at(7.0, 0.0), at(4.4, 2.4), at(4.4, -2.4)], INK, INK);
-            }
-        }
-        Icon::Done => p.line(&[(3.0, 8.6), (6.6, 12.2), (13.0, 4.2)], 2.6, GREEN),
-        Icon::More => p.line(&[(4.5, 6.5), (8.0, 10.0), (11.5, 6.5)], 1.7, INK),
-    }
-}
-
 #[cfg(test)]
 impl Canvas {
     pub fn get(&mut self, x: i32, y: i32) -> u32 {
@@ -624,15 +368,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_mirrored_icon_keeps_its_shadow_on_the_right() {
-        let mut icon = vec![0; NATIVE * NATIVE];
-        // A pixel at (3, 5) with its shadow.
-        (icon[5 * NATIVE + 3], icon[6 * NATIVE + 4]) = (0xff12_3456, 0x4200_0011);
-        let found: Vec<(usize, u32)> = mirrored(&icon).into_iter().enumerate().filter(|p| p.1 != 0).collect();
-        assert_eq!(found, [(5 * NATIVE + 12, 0xff12_3456), (6 * NATIVE + 13, 0x4200_0011)]);
-    }
-
-    #[test]
     fn long_names_are_cut_to_fit() {
         assert_eq!(fit("013: Town", 60, |t| t.len() as i32 * 6), "013: Town");
         assert_eq!(fit("013: A very long name", 60, |t| t.len() as i32 * 6), "013: A...");
@@ -647,27 +382,12 @@ mod tests {
         assert_eq!(rich_parts("no keys ["), [Part::Text("no keys [")]);
     }
 
-    /// cargo test preview_icons -- --ignored
-    #[test]
-    #[ignore]
-    fn preview_icons() {
-        use Icon::*;
-        let all = [Paint, Place, Select, Lasso, Grid, Redo, Group, Ungroup, Delete, Below, Above, Blocked, More, Picture, AddPicture, Cover, Actual, Move, Done];
-        let mut c = Canvas::new(all.len() as i32 * 24 + 8, 60);
-        c.gradient(0, 0, c.width, c.height, 0xe3efff, 0xc6dfff);
-        for (i, &i2) in all.iter().enumerate() {
-            icon(&mut c, i2, 8 + i as i32 * 24, 8, true);
-            icon(&mut c, i2, 8 + i as i32 * 24, 34, false);
-        }
-        c.save("target/icons.png");
-    }
-
     #[test]
     fn shapes_fill_inside_and_leave_the_outside() {
         let mut c = Canvas::new(20, 20);
         c.fill(0, 0, 20, 20, 0xffffff);
-        c.round_rect(4.0, 4.0, 12.0, 12.0, 3.0, RED, RED);
-        assert_eq!((c.get(10, 10), c.get(1, 1), c.get(10, 3)), (RED, 0xffffff, 0xffffff));
+        c.round_rect(4.0, 4.0, 12.0, 12.0, 3.0, 0xd23a2a, 0xd23a2a);
+        assert_eq!((c.get(10, 10), c.get(1, 1), c.get(10, 3)), (0xd23a2a, 0xffffff, 0xffffff));
         // The corner is cut.
         assert_eq!(c.get(4, 4), 0xffffff);
         assert_eq!(mix(0x000000, 0xffffff, 0.5), 0x808080);

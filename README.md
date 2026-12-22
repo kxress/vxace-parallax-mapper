@@ -26,15 +26,20 @@ When you save a project, the editor copies its `RGSS301.dll` into the project's 
 ## Use the mapper in a map
 
 1. Open the map.
-2. Click **Use mapper...** on the toolbar. It asks first; click OK.
+2. Click the tree on the toolbar, after the Map, Event and Region modes, or press F8.
+3. In a map that doesn't use the mapper yet, it asks first. Click OK.
 
-That adds the tag `<integrated parallax>` to the map's note. The mapper changes only maps with the tag, so leave it out of maps you made without the mapper. **Stop using the mapper in this map...**, in the **Mapper** menu, takes the tag out again.
+This turns on Parallax mode:
 
-In a map with the tag, the toolbar has the mapper's buttons after the editor's own:
+![The editor's menu bar and toolbar in Parallax mode](docs/toolbar.png)
 
-![The toolbar, with a group selected](docs/toolbar.png)
+Its tools take the place of the editor's drawing tools. To paint on the grid again, go back to Map mode with its button or F5.
 
-The first two show and hide [the fog layers](#show-other-fog-layers), as in the other maps. The **Mapper** menu lists every command with its key, and **How to use the mapper...** has all of it on one page. While one of the mapper's tools is on, the left end of the status bar shows key hints.
+OK adds the tag `<integrated parallax>` to the map's note. The mapper changes only maps with the tag, so leave it out of maps you made without the mapper. **Stop Using in This Map...**, in the **Parallax** menu, takes the tag out again.
+
+The **Parallax** menu lists every command with its key, and **How to Use...** has all of it on one page. In Parallax mode, the left end of the status bar shows key hints.
+
+After the zoom buttons come four that show and hide the layers below the player, the layers above it, the blocked cells and the reference images. The first two work in every map, the last two only in a map that uses the mapper. The arrow after them opens the panel for the reference images.
 
 ## Place tiles
 
@@ -42,7 +47,7 @@ The first two show and hide [the fog layers](#show-other-fog-layers), as in the 
 2. Click the map. The tiles go where the mouse is, and follow it until you release the button.
 3. Save the project.
 
-What one click places is an object. The mapper adds these tools to the editor's own:
+What one click places is an object. Parallax mode has these tools:
 
 | Tool | Key | A click on the map |
 |------|-----|--------------------|
@@ -50,7 +55,7 @@ What one click places is an object. The mapper adds these tools to the editor's 
 | Select | S | selects the object under the mouse; drag to move it, or drag from empty ground to select with a rectangle |
 | Lasso | L, or Alt+drag with any tool | drag to draw a line around the objects to select |
 
-To paint on the grid again, click the editor's pencil or any of its other tools, press M, or click the mapper's tool a second time. Selecting tiles in the palette goes from Select or Lasso to Place.
+Selecting tiles in the palette goes from Select or Lasso to Place.
 
 | Input | Does |
 |-------|------|
@@ -63,8 +68,8 @@ To paint on the grid again, click the editor's pencil or any of its other tools,
 | Delete | deletes the selection |
 | Ctrl+Z, Ctrl+Y | undo, redo |
 | Esc | deselects, or else goes to Select |
-| G | turns Snap on or off |
-| Shift while placing or dragging | puts the tiles on the grid, or off it when Snap is on |
+| G | turns **Snap to Grid** on or off, like the magnet button |
+| Shift while placing or dragging | puts the tiles on the grid, or off it when **Snap to Grid** is on |
 | B | shows or hides the blocked cells |
 | R | shows or hides the [reference image](#trace-an-image) |
 
@@ -154,8 +159,8 @@ depth: 100
 
 | Key | Button | Shows or hides |
 |-----|--------|----------------|
-| F2  | first of the mapper's | layers below the player |
-| F3  | second of the mapper's | layers above the player |
+| F2  | first after the zooms | layers below the player |
+| F3  | second after the zooms | layers above the player |
 | F4  |        | all layers |
 
 ## Limits

@@ -138,6 +138,16 @@ pub struct INITCOMMONCONTROLSEX {
 }
 
 #[repr(C)]
+#[derive(Default)]
+pub struct MONITORINFO {
+    pub size: u32,
+    pub monitor: RECT,
+    /// Without the taskbar.
+    pub work: RECT,
+    pub flags: u32,
+}
+
+#[repr(C)]
 pub struct MSG {
     pub hwnd: HWND,
     pub message: u32,
@@ -175,10 +185,6 @@ pub const SWP_NOZORDER: u32 = 0x4;
 pub const SWP_NOACTIVATE: u32 = 0x10;
 pub const SW_HIDE: i32 = 0;
 pub const SW_SHOWNA: i32 = 8;
-pub const MF_GRAYED: u32 = 0x1;
-pub const MF_CHECKED: u32 = 0x8;
-pub const MF_SEPARATOR: u32 = 0x800;
-pub const TPM_RETURNCMD: u32 = 0x100;
 pub const MB_OKCANCEL: u32 = 0x1;
 pub const MB_ICONINFORMATION: u32 = 0x40;
 pub const MB_DEFBUTTON2: u32 = 0x100;
@@ -194,6 +200,8 @@ pub const WM_LBUTTONDOWN: u32 = 0x0201;
 pub const WM_LBUTTONUP: u32 = 0x0202;
 pub const WM_LBUTTONDBLCLK: u32 = 0x0203;
 pub const WM_KEYUP: u32 = 0x0101;
+pub const WM_TIMER: u32 = 0x0113;
+pub const WM_MOUSEWHEEL: u32 = 0x020a;
 pub const WM_SYSKEYDOWN: u32 = 0x0104;
 pub const WM_SYSKEYUP: u32 = 0x0105;
 pub const GWL_WNDPROC: i32 = -4;
@@ -215,6 +223,10 @@ pub const WS_CAPTION: u32 = 0x00c0_0000;
 pub const WS_SYSMENU: u32 = 0x0008_0000;
 pub const WS_POPUP: u32 = 0x8000_0000;
 pub const WS_EX_TOPMOST: u32 = 0x8;
+pub const WS_EX_TOOLWINDOW: u32 = 0x80;
+pub const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
+pub const CS_DROPSHADOW: u32 = 0x2_0000;
+pub const MONITOR_DEFAULTTONEAREST: u32 = 2;
 pub const WS_EX_NOPARENTNOTIFY: u32 = 0x4;
 pub const CW_USEDEFAULT: i32 = 0x8000_0000_u32 as i32;
 pub const GW_HWNDNEXT: u32 = 2;
@@ -234,6 +246,7 @@ pub const TTS_ALWAYSTIP: u32 = 0x1;
 pub const TTS_NOPREFIX: u32 = 0x2;
 pub const TTF_SUBCLASS: u32 = 0x10;
 pub const TTM_ADDTOOLW: u32 = 0x0432;
+pub const TTM_DELTOOLW: u32 = 0x0433;
 pub const TTM_NEWTOOLRECTW: u32 = 0x0434;
 pub const TTM_GETTOOLCOUNT: u32 = 0x040d;
 pub const TTM_ENUMTOOLSW: u32 = 0x043a;
@@ -249,11 +262,13 @@ pub const SRCCOPY: u32 = 0x00cc_0020;
 pub const VK_F2: usize = 0x71;
 pub const VK_F3: usize = 0x72;
 pub const VK_F4: usize = 0x73;
+pub const VK_F8: usize = 0x77;
 pub const VK_BACK: usize = 0x08;
 pub const VK_SHIFT: usize = 0x10;
 pub const VK_CONTROL: usize = 0x11;
 pub const VK_MENU: usize = 0x12;
 /// Mouse message wParam flags.
+pub const MK_LBUTTON: usize = 0x1;
 pub const MK_RBUTTON: usize = 0x2;
 pub const MK_SHIFT: usize = 0x4;
 pub const MK_CONTROL: usize = 0x8;
@@ -326,10 +341,15 @@ extern "system" {
     pub fn DestroyWindow(hwnd: HWND) -> BOOL;
     pub fn PostMessageW(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> BOOL;
     pub fn SetCursor(cursor: HANDLE) -> HANDLE;
-    pub fn CreatePopupMenu() -> HANDLE;
-    pub fn AppendMenuW(menu: HANDLE, flags: u32, id: usize, text: *const u16) -> BOOL;
-    pub fn TrackPopupMenu(menu: HANDLE, flags: u32, x: i32, y: i32, reserved: i32, hwnd: HWND, rect: *const RECT) -> i32;
-    pub fn DestroyMenu(menu: HANDLE) -> BOOL;
+    pub fn GetMessageW(msg: *mut MSG, hwnd: HWND, first: u32, last: u32) -> BOOL;
+    pub fn DispatchMessageW(msg: *const MSG) -> isize;
+    pub fn PostQuitMessage(code: i32);
+    pub fn SetTimer(hwnd: HWND, id: usize, time: u32, proc: *const c_void) -> usize;
+    pub fn GetForegroundWindow() -> HWND;
+    pub fn GetCursorPos(point: *mut POINT) -> BOOL;
+    pub fn IsWindowVisible(hwnd: HWND) -> BOOL;
+    pub fn MonitorFromPoint(point: POINT, flags: u32) -> HANDLE;
+    pub fn GetMonitorInfoW(monitor: HANDLE, info: *mut MONITORINFO) -> BOOL;
     pub fn SetWindowLongW(hwnd: HWND, index: i32, value: i32) -> i32;
     pub fn CallWindowProcW(proc: usize, hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> isize;
     pub fn GetScrollPos(hwnd: HWND, bar: i32) -> i32;

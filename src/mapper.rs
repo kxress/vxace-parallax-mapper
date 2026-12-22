@@ -10,9 +10,11 @@
 // <integrated parallax>, the save also gives the cells the sprites block
 // the region that blocks the player in game (see mark_regions).
 //
-// Only maps whose note has the tag use the mapper. The user picks a tool in
-// the toolbar (toolbar.rs) or with a letter key. With Paint, the map view is
-// the editor's own. With the others:
+// Only maps whose note has the tag use the mapper. For the user, the parallax
+// mode is one more beside the editor's Map, Event and Region modes. Under it
+// the editor is in Map mode. With the tool Paint the mode is off, and the map
+// view is the editor's own. It has the other tools, which the user picks in the
+// toolbar (toolbar.rs) or with a letter key:
 // - Place: a click places the brush with its top left tile centered on the
 //   mouse, or on the grid with Snap or Shift, not both; the sprite follows
 //   the mouse until the button is released
@@ -32,8 +34,11 @@
 // The keys are in `handle_key`. Undo is for all of this and for what the
 // editor does itself, in every map, see history.rs.
 
+use crate::commands::Command;
 use crate::fog_image::{FogImage, Pixels};
+use crate::icons::Icon;
 use crate::history::{Change, History};
+use crate::menu::{self, End, Entry};
 use crate::overlay::{self, Item, Outline, OutlineKind, Placed};
 use crate::palette;
 use crate::references::{self, Hold, Reference, References};
@@ -73,7 +78,6 @@ const KEY_A: usize = 0x41;
 const KEY_B: usize = 0x42;
 const KEY_G: usize = 0x47;
 const KEY_L: usize = 0x4c;
-const KEY_M: usize = 0x4d;
 const KEY_P: usize = 0x50;
 const KEY_R: usize = 0x52;
 const KEY_S: usize = 0x53;
@@ -84,9 +88,9 @@ const GROUP_MARGIN: i32 = 4;
 /// Asks the map view's window to show what the map needs. That does not happen
 /// while the view paints, which is when the map turns out to be another.
 const WM_LAYOUT: u32 = WM_APP + 0x2b1;
-/// Asks it to open the panel for the reference images, once the menu that the
-/// user chose it in has closed.
-const WM_REFERENCES: u32 = WM_APP + 0x2b2;
+/// Asks it to turn the parallax mode on, which can ask the user something.
+/// That cannot happen while a hook handles the key for it.
+const WM_ENTER_MODE: u32 = WM_APP + 0x2b2;
 /// The editor's commands: Edit > Undo and Delete, Mode > Map, and the range
 /// of the Mode and Draw menus.
 const EDITOR_UNDO: usize = 57643;
@@ -124,6 +128,9 @@ const TOOLS: [Tool; 5] = [Tool::Paint, Tool::Place, Tool::Select, Tool::Lasso, T
 static TOOL: AtomicUsize = AtomicUsize::new(0);
 /// The tool to go back to from Reference, as its place in TOOLS.
 static TOOL_BEFORE: AtomicUsize = AtomicUsize::new(0);
+/// The tool that the parallax mode starts with, as its place in TOOLS: the
+/// one it had last, and Place at first.
+static MODE_TOOL: AtomicUsize = AtomicUsize::new(1);
 /// Sprites go on the grid. Shift does the opposite while it is held.
 static SNAP: AtomicBool = AtomicBool::new(false);
 /// The open map's note has the tag.
@@ -311,6 +318,11 @@ impl Status {
     pub fn can_group(&self) -> bool {
         self.selected > 1 && !self.whole_group
     }
+
+    /// The parallax mode is on.
+    pub fn mode(&self) -> bool {
+        self.tagged && self.tool != Tool::Paint
+    }
 }
 
 pub fn status() -> Status {
@@ -385,9 +397,25 @@ pub fn tool() -> Tool {
     TOOLS[TOOL.load(Relaxed)]
 }
 
-/// True when the mapper handles the mouse on the map view.
+/// True while the parallax mode is on: the mapper handles the mouse on the map
+/// view.
 pub fn mode() -> bool {
     TAGGED.load(Relaxed) && tool() != Tool::Paint
+}
+
+/// Turns the parallax mode on. In a map that does not use the mapper, asks the
+/// user first.
+pub fn enter_mode() {
+    if !TAGGED.load(Relaxed) {
+        use_in_map(true);
+    } else if !mode() {
+        set_tool(TOOLS[MODE_TOOL.load(Relaxed)]);
+    }
+}
+
+/// Does that after the message that is being handled.
+pub fn enter_mode_soon() {
+    unsafe { PostMessageW(VIEW_HWND.load(Relaxed) as HWND, WM_ENTER_MODE, 0, 0) };
 }
 
 pub fn set_tool(tool: Tool) {
@@ -398,6 +426,8 @@ pub fn set_tool(tool: Tool) {
     }
     if tool == Tool::Reference {
         TOOL_BEFORE.store(TOOLS.iter().position(|&t| t == before).unwrap_or(0), Relaxed);
+    } else if tool != Tool::Paint {
+        MODE_TOOL.store(index, Relaxed);
     }
     with(|m| {
         if tool == Tool::Paint || tool == Tool::Reference {
@@ -468,9 +498,9 @@ pub unsafe fn tileset_menu(owner: HWND, at: POINT) {
     let current = with(|m| m.active_tileset());
     let shown = if current == 0 { own } else { current };
     let texts: Vec<String> = sets.iter().map(|(id, text)| if *id == own { format!("{text} (this map's)") } else { text.clone() }).collect();
-    let mut entries: Vec<(&str, bool, bool)> = texts.iter().zip(&sets).map(|(text, set)| (text.as_str(), true, set.0 == shown)).collect();
-    entries.insert(1.min(entries.len()), ("", false, false));
-    let Some(chosen) = popup_menu(owner, at, &entries) else { return };
+    let mut entries: Vec<Entry> = texts.iter().zip(&sets).map(|(text, set)| Entry::new(None, text, "", true, set.0 == shown)).collect();
+    entries.insert(1.min(entries.len()), Entry::line());
+    let End::Chosen(chosen) = menu::open(owner, at, None, entries) else { return };
     if let Some((id, text)) = sets.get(chosen - (chosen > 1) as usize) {
         crate::log!("tileset {text}");
         if tool() == Tool::Paint && *id != own {
@@ -752,12 +782,14 @@ fn on_command(id: usize) -> bool {
         undo(true);
         return true;
     }
-    if !mode() {
+    if EDITOR_MODES.contains(&id) {
+        // The user wants one of the editor's own modes or tools. In a map
+        // that does not use the mapper, that counts for the next one that
+        // does.
+        set_tool(Tool::Paint);
         return false;
     }
-    if EDITOR_MODES.contains(&id) {
-        // The user wants one of the editor's own tools.
-        set_tool(Tool::Paint);
+    if !mode() {
         return false;
     }
     match id {
@@ -835,88 +867,35 @@ fn note_code(id: i32, on: bool) -> String {
     format!("begin; m = $data_maps[{id}]; m.note = {note}; 'ok'; rescue Exception => e; '!' + e.message.to_s; end")
 }
 
-/// Opens a menu of `entries`, each a text, whether it can be chosen and
-/// whether it has a mark, at screen point `at`. An empty text is a line.
-/// Returns the place of the one the user chose.
-unsafe fn popup_menu(owner: HWND, at: POINT, entries: &[(&str, bool, bool)]) -> Option<usize> {
-    let menu = CreatePopupMenu();
-    for (i, &(text, on, marked)) in entries.iter().enumerate() {
-        let flags = if text.is_empty() {
-            MF_SEPARATOR
-        } else if on {
-            0
-        } else {
-            MF_GRAYED
-        };
-        let flags = flags | if marked { MF_CHECKED } else { 0 };
-        AppendMenuW(menu, flags, i + 1, wide(text).as_ptr());
-    }
-    let chosen = TrackPopupMenu(menu, TPM_RETURNCMD, at.x, at.y, 0, owner, core::ptr::null());
-    DestroyMenu(menu);
-    usize::try_from(chosen).ok()?.checked_sub(1)
-}
-
-/// The menu of the toolbar's Mapper button: all that the mapper does.
-pub unsafe fn menu(owner: HWND, at: POINT) {
-    let s = status();
-    let entries = [
-        ("Place\tP", true, s.tool == Tool::Place),
-        ("Select\tS", true, s.tool == Tool::Select),
-        ("Lasso\tL", true, s.tool == Tool::Lasso),
-        ("", false, false),
-        ("Snap to grid\tG", true, s.snap),
-        ("Group\tCtrl+G", s.can_group(), false),
-        ("Ungroup\tCtrl+Shift+G", s.groups > 0, false),
-        ("Select all objects\tCtrl+A", true, false),
-        ("", false, false),
-        ("Show blocked cells\tB", true, s.blocked),
-        ("Reference image...", true, false),
-        ("", false, false),
-        ("How to use the mapper...", true, false),
-        ("Stop using the mapper in this map...", true, false),
-    ];
-    match popup_menu(owner, at, &entries) {
-        Some(0) => set_tool(Tool::Place),
-        Some(1) => set_tool(Tool::Select),
-        Some(2) => set_tool(Tool::Lasso),
-        Some(4) => toggle_snap(),
-        Some(5) => group(true),
-        Some(6) => group(false),
-        Some(7) => select_all(),
-        Some(9) => overlay::toggle_blocked(),
-        Some(10) => {
-            PostMessageW(VIEW_HWND.load(Relaxed) as HWND, WM_REFERENCES, 0, 0);
-        }
-        Some(12) => crate::help::show(FRAME.load(Relaxed) as HWND),
-        Some(13) => use_in_map(false),
-        _ => {}
-    }
-}
-
 /// The menu of a right click on the map view.
 unsafe fn selection_menu(hwnd: HWND, at: POINT) {
     let s = status();
-    let entries = [
-        ("Group\tCtrl+G", s.can_group(), false),
-        ("Ungroup\tCtrl+Shift+G", s.groups > 0, false),
-        ("Delete\tDel", s.selected > 0, false),
-        ("", false, false),
-        ("Select all\tCtrl+A", true, false),
-        ("Deselect\tEsc", s.selected > 0, false),
+    let entries = vec![
+        Entry::new(Some(Icon::Group), "Group", "Ctrl+G", s.can_group(), false),
+        Entry::new(Some(Icon::Ungroup), "Ungroup", "Ctrl+Shift+G", s.groups > 0, false),
+        Entry::new(Some(Icon::Delete), "Delete", "Del", s.selected > 0, false),
+        Entry::line(),
+        Entry::new(None, "Select All", "Ctrl+A", true, false),
+        Entry::new(None, "Deselect", "Esc", s.selected > 0, false),
     ];
-    match popup_menu(hwnd, at, &entries) {
-        Some(0) => group(true),
-        Some(1) => group(false),
-        Some(2) => delete(),
-        Some(4) => select_all(),
-        Some(5) => {
+    match menu::open(hwnd, at, None, entries) {
+        End::Chosen(0) => group(true),
+        End::Chosen(1) => group(false),
+        End::Chosen(2) => delete(),
+        End::Chosen(4) => select_all(),
+        End::Chosen(5) => {
             with(|m| m.deselect());
         }
         _ => {}
     }
 }
 
-fn select_all() {
+/// Opens the window that says how to use the mapper.
+pub fn show_help() {
+    unsafe { crate::help::show(FRAME.load(Relaxed) as HWND) };
+}
+
+pub fn select_all() {
     if tool() != Tool::Lasso {
         set_tool(Tool::Select);
     }
@@ -957,11 +936,10 @@ unsafe fn handle_key(msg: &MSG) -> bool {
     match key {
         // Held down, these would flicker.
         KEY_B | KEY_R if repeated && !ctrl => {}
-        KEY_M if !ctrl => set_tool(Tool::Paint),
         KEY_P if !ctrl => set_tool(Tool::Place),
         KEY_S if !ctrl => set_tool(Tool::Select),
         KEY_L if !ctrl => set_tool(Tool::Lasso),
-        KEY_R if !ctrl => crate::toolbar::press_reference(),
+        KEY_R if !ctrl => Command::Reference.run(),
         KEY_B if !ctrl => overlay::toggle_blocked(),
         // The rest is the editor's while it paints.
         _ if !mode() => return false,
@@ -1042,14 +1020,10 @@ unsafe fn on_view_message(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) ->
             crate::toolbar::update();
             Some(0)
         }
-        WM_REFERENCES => {
-            crate::toolbar::open_reference_panel();
+        WM_ENTER_MODE => {
+            enter_mode();
+            crate::toolbar::update();
             Some(0)
-        }
-        // The toolbar has more or less space now.
-        WM_SIZE => {
-            PostMessageW(hwnd, WM_LAYOUT, 0, 0);
-            None
         }
         WM_SETCURSOR if lparam as usize & 0xffff == HTCLIENT && mode() => {
             let cursor = with(|m| Some(m.cursor()))?;

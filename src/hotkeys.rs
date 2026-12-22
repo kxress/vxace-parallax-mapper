@@ -1,6 +1,7 @@
 // F2 shows or hides the layers below the player, F3 those above it, F4 all
-// layers. Ctrl+Y and Ctrl+Shift+Z redo; the editor has a key for Undo and none
-// for that. The hook takes these keys in the editor's main window before the
+// layers. F8 turns the parallax mode on, after the editor's F5 to F7 for its
+// own modes, and Alt+P opens the Parallax menu. Ctrl+Y and Ctrl+Shift+Z redo;
+// the editor has a key for Undo and none for that. The hook takes these keys in the editor's main window before the
 // editor sees them. Dialogs, such as the script editor, keep their own F3.
 // The mapper gets the keys first, for its mode.
 
@@ -9,6 +10,7 @@ use crate::sys::*;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::Ordering::Relaxed;
 
+const KEY_P: usize = 0x50;
 const KEY_Y: usize = 0x59;
 const KEY_Z: usize = 0x5a;
 
@@ -26,8 +28,17 @@ unsafe extern "system" fn on_message(code: i32, wparam: usize, lparam: isize) ->
 }
 
 unsafe fn on_key(msg: &mut MSG) {
+    if crate::menu::is_open() {
+        // It gets the keys from its message loop.
+        return;
+    }
     let key_message = [WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP].contains(&msg.message);
     if key_message && crate::mapper::on_key(msg) {
+        msg.message = WM_NULL;
+        return;
+    }
+    if msg.message == WM_SYSKEYDOWN && msg.wparam == KEY_P && !overlay::in_dialog(msg.hwnd) {
+        crate::menu_bar::open_soon();
         msg.message = WM_NULL;
         return;
     }
@@ -41,6 +52,11 @@ unsafe fn on_key(msg: &mut MSG) {
     }
     // Bit 30 of lParam is set for auto-repeat.
     if msg.lparam & (1 << 30) != 0 {
+        return;
+    }
+    if msg.wparam == VK_F8 {
+        crate::mapper::enter_mode_soon();
+        msg.message = WM_NULL;
         return;
     }
     let (flag, what) = match msg.wparam {

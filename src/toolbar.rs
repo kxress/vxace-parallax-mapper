@@ -1,35 +1,33 @@
-// The mapper's buttons on the editor's toolbar, right after its last button.
-// In maps that do not use the mapper, they show the layers below and above
-// the player, and start to use it. In the others, the mapper's tools and
-// commands take the place of that last one. Redo is beside the editor's Undo.
+// The mapper's buttons on the editor's toolbar, each among those it is like:
+// Redo after Undo, the parallax mode after the Map, Event and Region modes,
+// and what shows and hides things after the zooms. While the parallax mode is
+// on, its tools take the place of the editor's five drawing tools.
 //
-// They are two windows of this DLL placed on the toolbar: the toolbar's own
+// They are windows of this DLL placed on the toolbar: the toolbar's own
 // buttons are saved to the registry, which the Steam editor shares, so none
-// are added there. native.rs moves those after Undo to make room for Redo.
+// are added there. native.rs moves those to make room.
 
+use crate::commands::{Command, Info, COMMANDS};
+use crate::icons::{self, Icon};
 use crate::mapper::{self, Status, Tool};
 use crate::native;
-use crate::overlay;
 use crate::sys::*;
-use crate::ui::{self, add_tips, mix, move_tips, register, Canvas, Font, Icon};
+use crate::ui::{add_tips, mix, move_tips, register, Canvas};
 use std::cell::{Cell, RefCell};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
 const CLASS_NAME: &str = "VxAceParallaxMapperButtons";
 
-// The layout copies the toolbar's, in its client area: the buttons start
-// where its last button, Playtest, ends; a separator is
+// The layout copies the toolbar's, in its client area: a separator is
 // 2 pixels wide with 3 on each side; buttons are 26 by 24 pixels, side by
-// side, with the icon 5 pixels in from the button's left and 4 below the
-// toolbar's top.
+// side, with the icon 5 pixels in from the button's left and top.
 const SEPARATOR_PAD: i32 = 3;
 const SEPARATOR_W: i32 = 8;
+const BUTTON_W: i32 = 26;
 const BUTTON_H: i32 = 24;
-const ICON: i32 = 16;
-const ICON_LEFT: i32 = 5;
-const ICON_TOP: i32 = 4;
-/// The arrow at the right end of a button.
+const ICON_PAD: i32 = 5;
+/// The arrow beside a button.
 const ARROW_W: i32 = 15;
 
 // Colors copied from the toolbar, as 0xRRGGBB.
@@ -62,237 +60,89 @@ const CHECKED_CORNERS: [(i32, i32, u32); 4] = [(1, 21, 0xe0ebfa), (1, 22, 0xc7d1
 /// inside.
 const HOVER_WHITE: f32 = 0.6;
 
+/// Buttons that are side by side, in a window of their own.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Command {
-    Below,
-    Above,
-    Use,
-    Blocked,
-    /// Shows or hides the reference images.
-    Reference,
-    /// The arrow on that button, which opens their panel.
-    ReferencePanel,
-    Tool(Tool),
-    /// Opens the menu with all the commands.
-    Mapper,
-    Snap,
+enum Strip {
     Redo,
-    Group,
-    Ungroup,
-    /// Stops moving the reference images.
-    Done,
+    Mode,
+    View,
+    /// Over the editor's drawing tools, and as wide.
+    Tools,
 }
 
-struct Item {
-    command: Command,
-    icon: Option<Icon>,
-    /// Shows in a wide toolbar, and the labels of `kept` also in a narrower
-    /// one.
-    label: &'static str,
-    kept: bool,
-    tip: &'static str,
-}
+const STRIPS: [Strip; 4] = [Strip::Redo, Strip::Mode, Strip::View, Strip::Tools];
 
-const fn item(command: Command, icon: Option<Icon>, label: &'static str, kept: bool, tip: &'static str) -> Item {
-    Item { command, icon, label, kept, tip }
-}
-
-const ITEMS: [Item; 15] = [
-    item(Command::Below, Some(Icon::Below), "", false, "Show layers below the player (F2)"),
-    item(Command::Above, Some(Icon::Above), "", false, "Show layers above the player (F3)"),
-    item(Command::Use, Some(Icon::Place), "Use mapper...", true, "Use the parallax mapper in this map\nPut tiles anywhere on the map, off the grid, and have them block the player."),
-    item(Command::Blocked, Some(Icon::Blocked), "", false, "Show blocked cells (B)\nThe cells the objects block in game, by the X in the tileset."),
-    item(Command::Reference, Some(Icon::Picture), "", false, "Show or hide the reference image (R)\nOnly the editor shows it, never the game."),
-    item(Command::ReferencePanel, None, "", false, "Add a reference image, or change its opacity, size and position"),
-    item(Command::Tool(Tool::Place), Some(Icon::Place), "Place", true, "Place (P)\nPuts the tiles selected in the palette anywhere on the map, as one object."),
-    item(Command::Tool(Tool::Select), Some(Icon::Select), "Select", true, "Select (S)\nClick an object to select it and drag to move it.\nDrag from empty ground for a rectangle."),
-    item(Command::Tool(Tool::Lasso), Some(Icon::Lasso), "Lasso", true, "Lasso (L)
-Draw a line around the objects to select. Alt+drag does it with any tool."),
-    item(Command::Mapper, None, "Mapper", true, "All the mapper's commands, and help"),
-    item(Command::Snap, Some(Icon::Grid), "Snap", false, "Snap to grid (G)\nWhat you place or move lines up with the map's grid.\nHold Shift to do the opposite."),
-    item(Command::Redo, Some(Icon::Redo), "", false, "Redo (Ctrl+Y)"),
-    item(Command::Group, Some(Icon::Group), "Group", false, "Group (Ctrl+G)\nJoins the selected objects, so that they are selected and moved together."),
-    item(Command::Ungroup, Some(Icon::Ungroup), "Ungroup", false, "Ungroup (Ctrl+Shift+G)\nMakes the selected group separate objects again."),
-    item(Command::Done, Some(Icon::Done), "Done", true, "Done (Esc)\nBack to the tool from before."),
-];
-
-fn item_of(command: Command) -> &'static Item {
-    ITEMS.iter().find(|i| i.command == command).unwrap_or(&ITEMS[0])
-}
-
-/// The buttons, in groups with a line between them. Those of the tool in use
-/// come last, so that the others stay where they are.
-fn groups(s: &Status) -> Vec<Vec<Command>> {
-    if !s.open {
-        return Vec::new();
-    }
-    if !s.tagged {
-        return vec![vec![Command::Below, Command::Above], vec![Command::Use]];
-    }
-    let mut groups = vec![
-        vec![Command::Below, Command::Above, Command::Blocked, Command::Reference, Command::ReferencePanel],
-        vec![Command::Tool(Tool::Place), Command::Tool(Tool::Select), Command::Tool(Tool::Lasso)],
-        vec![Command::Mapper],
-    ];
-    match s.tool {
-        Tool::Paint => {}
-        Tool::Reference => groups.push(vec![Command::Snap, Command::Done]),
-        _ => {
-            let mut own = vec![Command::Snap];
-            if s.can_group() {
-                own.push(Command::Group);
-            } else if s.groups > 0 {
-                own.push(Command::Ungroup);
-            }
-            groups.push(own);
-        }
-    }
-    groups
-}
-
-#[derive(Clone, Copy)]
-struct Button {
-    command: Command,
-    x: i32,
-    w: i32,
-    labeled: bool,
-}
-
-#[derive(Default)]
-struct Layout {
-    buttons: Vec<Button>,
-    separators: Vec<i32>,
-    width: i32,
-}
-
-/// What goes away first on a narrow toolbar. The tools stay as long as they
-/// can, and the menu, which is not here, always does. What is not in the menu
-/// has a key.
-const LEAST_NEEDED: [Command; 13] = [
-    Command::Group,
-    Command::Ungroup,
-    Command::Snap,
-    Command::ReferencePanel,
-    Command::Reference,
-    Command::Blocked,
-    Command::Above,
-    Command::Below,
-    Command::Tool(Tool::Lasso),
-    Command::Tool(Tool::Select),
-    Command::Tool(Tool::Place),
-    Command::Done,
-    Command::Use,
-];
-
-/// Places the buttons for `s` in at most `width` pixels. Labels go away
-/// first, then buttons.
-fn layout(s: &Status, width: i32, text_width: impl Fn(&str) -> i32) -> Layout {
-    let mut groups = groups(s);
-    for level in 0..3 {
-        let l = place(&groups, level, &text_width);
-        if l.width <= width {
-            return l;
-        }
-    }
-    let mut l = place(&groups, 3, &text_width);
-    for command in LEAST_NEEDED {
-        if l.width <= width {
-            break;
-        }
-        groups.iter_mut().for_each(|g| g.retain(|&c| c != command));
-        l = place(&groups, 3, &text_width);
-    }
-    l
-}
-
-/// Places the buttons of `groups`, with fewer labels for a higher `level`.
-fn place(groups: &[Vec<Command>], level: usize, text_width: impl Fn(&str) -> i32) -> Layout {
-    let mut l = Layout::default();
-    let mut x = 0;
-    for group in groups.iter().filter(|g| !g.is_empty()) {
-        l.separators.push(x + SEPARATOR_PAD);
-        x += SEPARATOR_W;
-        for &command in group {
-            let item = item_of(command);
-            let labeled = !item.label.is_empty()
-                && match level {
-                    0 => true,
-                    1 => item.kept,
-                    // The rest have icons.
-                    2 => item.icon.is_none(),
-                    _ => false,
+impl Strip {
+    /// The buttons. How much space they take does not change.
+    fn commands(self, s: &Status) -> Vec<Command> {
+        match self {
+            Strip::Redo => vec![Command::Redo],
+            Strip::Mode => vec![Command::Mode],
+            Strip::View => vec![Command::Below, Command::Above, Command::Blocked, Command::Reference, Command::ReferencePanel],
+            Strip::Tools => {
+                let last = match s.tool {
+                    Tool::Reference => Command::Done,
+                    // One button groups or ungroups, whichever the selection
+                    // allows.
+                    _ if s.groups > 0 && !s.can_group() => Command::Ungroup,
+                    _ => Command::Group,
                 };
-            let w = match (command, labeled) {
-                (Command::ReferencePanel, _) => ARROW_W,
-                (Command::Mapper, true) => 6 + text_width(item.label) + 2 + ICON,
-                (Command::Mapper, false) => ICON + 4,
-                (_, true) => ICON_LEFT + ICON + 4 + text_width(item.label) + 6,
-                (_, false) => ICON_LEFT * 2 + ICON,
-            };
-            l.buttons.push(Button { command, x, w, labeled });
-            x += w;
+                vec![Command::Tool(Tool::Place), Command::Tool(Tool::Select), Command::Tool(Tool::Lasso), Command::Snap, last]
+            }
         }
     }
-    l.width = x + SEPARATOR_PAD;
-    l
-}
 
-/// The layout of the window beside Undo.
-fn redo_layout() -> Layout {
-    let width = ICON_LEFT * 2 + ICON;
-    Layout { buttons: vec![Button { command: Command::Redo, x: 0, w: width, labeled: false }], separators: Vec::new(), width }
-}
+    /// The strip that starts a group of its own has a separator first.
+    fn left(self) -> i32 {
+        if self == Strip::View { SEPARATOR_W } else { 0 }
+    }
 
-fn enabled(command: Command, s: &Status) -> bool {
-    command != Command::Redo || s.can_redo
-}
+    /// Each button's command, left and width.
+    fn buttons(self, s: &Status) -> Vec<(Command, i32, i32)> {
+        let mut x = self.left();
+        let place = |command| {
+            let w = if command == Command::ReferencePanel { ARROW_W } else { BUTTON_W };
+            x += w;
+            (command, x - w, w)
+        };
+        self.commands(s).into_iter().map(place).collect()
+    }
 
-fn checked(command: Command, s: &Status) -> bool {
-    match command {
-        Command::Below => s.shown.0,
-        Command::Above => s.shown.1,
-        Command::Blocked => s.blocked,
-        Command::Reference => s.references_shown,
-        Command::Tool(tool) => s.tool == tool,
-        Command::Snap => s.snap,
-        _ => false,
+    fn width(self) -> i32 {
+        self.buttons(&Status::default()).last().map_or(0, |&(_, x, w)| x + w)
+    }
+
+    fn window(self) -> HWND {
+        WINDOWS[self as usize].load(Relaxed) as HWND
+    }
+
+    fn of(window: HWND) -> Option<Strip> {
+        STRIPS.into_iter().find(|s| s.window() == window)
     }
 }
 
-fn render(l: &Layout, height: i32, s: &Status, hover: Option<Command>, pressed: Option<Command>) -> Canvas {
-    let mut c = Canvas::new(l.width, height);
+fn render(strip: Strip, height: i32, s: &Status, hover: Option<Command>, pressed: Option<Command>) -> Canvas {
+    let mut c = Canvas::new(strip.width(), height);
     for y in 0..height {
         let color = BACKGROUND[(y as usize).min(BACKGROUND.len() - 1)];
-        c.fill(0, y, l.width, 1, color);
+        c.fill(0, y, c.width, 1, color);
     }
-    for &x in &l.separators {
+    if strip.left() > 0 {
         for y in SEPARATOR_ROWS {
-            c.put(x, y, SEPARATOR[0]);
-            c.put(x + 1, y, SEPARATOR[1]);
+            c.put(SEPARATOR_PAD, y, SEPARATOR[0]);
+            c.put(SEPARATOR_PAD + 1, y, SEPARATOR[1]);
         }
     }
-    for b in &l.buttons {
-        let on = enabled(b.command, s);
-        let over = on && hover == Some(b.command) && (pressed.is_none() || pressed == Some(b.command));
-        if on && (checked(b.command, s) || (over && pressed.is_some())) {
-            frame(&mut c, b.x, b.w, 0.0);
+    for (command, x, w) in strip.buttons(s) {
+        let on = command.enabled(s);
+        let over = on && hover == Some(command) && (pressed.is_none() || pressed == Some(command));
+        if command.checked(s) || (over && pressed.is_some()) {
+            frame(&mut c, x, w, 0.0);
         } else if over {
-            frame(&mut c, b.x, b.w, HOVER_WHITE);
+            frame(&mut c, x, w, HOVER_WHITE);
         }
-        let item = item_of(b.command);
-        let text_x = match item.icon {
-            Some(icon) => {
-                ui::icon(&mut c, icon, b.x + ICON_LEFT, ICON_TOP, on);
-                b.x + ICON_LEFT + ICON + 4
-            }
-            None => b.x + 6,
-        };
-        if b.labeled {
-            c.text(text_x, BUTTON_H / 2, item.label, Font::Normal, if on { ui::TEXT } else { ui::TEXT_OFF });
-        }
-        if item.icon.is_none() {
-            ui::icon(&mut c, Icon::More, b.x + b.w - ICON, ICON_TOP, true);
-        }
+        let icon = command.info().icon.unwrap_or(Icon::More);
+        icons::draw(&mut c, icon, x + if w == ARROW_W { 0 } else { ICON_PAD }, ICON_PAD, on);
     }
     c
 }
@@ -319,10 +169,9 @@ fn frame(canvas: &mut Canvas, left: i32, width: i32, white: f32) {
     }
 }
 
-/// The window after the last button, and the one with Redo.
-static WINDOW: AtomicUsize = AtomicUsize::new(0);
-static REDO: AtomicUsize = AtomicUsize::new(0);
-static TIPS: AtomicUsize = AtomicUsize::new(0);
+/// The windows of STRIPS and of their tooltips.
+static WINDOWS: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
+static TIPS: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
 /// The toolbar, and its procedure before this one.
 static TOOLBAR: AtomicUsize = AtomicUsize::new(0);
 static TOOLBAR_PROC: AtomicUsize = AtomicUsize::new(0);
@@ -339,7 +188,7 @@ thread_local! {
 /// Registers the buttons' window class and adds them to the toolbar once it
 /// exists. Call it from the editor's UI thread.
 pub unsafe fn install() {
-    if register(CLASS_NAME, window_proc) {
+    if register(CLASS_NAME, 0, window_proc) {
         SetWindowsHookExW(WH_GETMESSAGE, on_message, core::ptr::null_mut(), GetCurrentThreadId());
     }
 }
@@ -354,7 +203,7 @@ unsafe extern "system" fn on_message(code: i32, wparam: usize, lparam: isize) ->
 }
 
 unsafe fn add_to_toolbar() {
-    let window = WINDOW.load(Relaxed) as HWND;
+    let window = Strip::Redo.window();
     if !window.is_null() && IsWindow(window) != 0 {
         return;
     }
@@ -362,39 +211,42 @@ unsafe fn add_to_toolbar() {
     let mut client = RECT::default();
     GetClientRect(toolbar, &mut client);
     let class = wide(CLASS_NAME);
-    let create = |width: i32| {
+    let windows = STRIPS.map(|strip| {
+        // update() shows the tools.
+        let style = if strip == Strip::Tools { WS_CHILD } else { WS_CHILD | WS_VISIBLE };
         CreateWindowExW(
             WS_EX_NOPARENTNOTIFY,
             class.as_ptr(),
             core::ptr::null(),
-            WS_CHILD | WS_VISIBLE,
+            style,
             0,
             0,
-            width,
+            strip.width(),
             client.bottom,
             toolbar,
             core::ptr::null_mut(),
             crate::self_module(),
             core::ptr::null(),
         )
-    };
-    let redo = redo_layout();
-    let windows = [create(redo.width), create(0)];
+    });
     if windows.contains(&core::ptr::null_mut()) {
         GAVE_UP.store(true, Relaxed);
         crate::log!("could not add the buttons to toolbar {:x}", toolbar as usize);
         return;
     }
-    REDO.store(windows[0] as usize, Relaxed);
-    WINDOW.store(windows[1] as usize, Relaxed);
-    TIPS.store(0, Relaxed);
-    let button = RECT { left: 0, top: 0, right: redo.width, bottom: BUTTON_H };
-    add_tips(windows[0], &[(button, item_of(Command::Redo).tip)]);
+    for (strip, window) in STRIPS.into_iter().zip(windows) {
+        WINDOWS[strip as usize].store(window as usize, Relaxed);
+        let tips: Vec<String> = COMMANDS.iter().map(Info::tip).collect();
+        let areas: Vec<(RECT, &str)> = areas(strip, &Status::default()).into_iter().zip(tips.iter().map(String::as_str)).collect();
+        TIPS[strip as usize].store(add_tips(window, &areas) as usize, Relaxed);
+    }
+    LAST.with(|last| *last.borrow_mut() = None);
     TOOLBAR.store(toolbar as usize, Relaxed);
     TOOLBAR_PROC.store(SetWindowLongW(toolbar, GWL_WNDPROC, toolbar_proc as *const () as usize as i32) as u32 as usize, Relaxed);
-    crate::log!("buttons {:x} and {:x} on toolbar {:x}", windows[0] as usize, windows[1] as usize, toolbar as usize);
+    crate::log!("buttons {:x?} on toolbar {:x}", windows.map(|w| w as usize), toolbar as usize);
     arrange();
     update();
+    crate::menu_bar::add();
 }
 
 /// The editor lays its toolbar out again when it changes size, and shows it
@@ -410,79 +262,53 @@ unsafe extern "system" fn toolbar_proc(hwnd: HWND, msg: u32, wparam: usize, lpar
     result
 }
 
-/// Puts Redo right after the editor's Undo, and the other buttons after its
-/// last one.
+/// Puts the strips where they go among the editor's buttons.
 unsafe fn arrange() {
-    let Some((undo_end, end)) = native::make_room(redo_layout().width) else { return };
+    let after = [(native::UNDO, Strip::Redo), (native::REGION_MODE, Strip::Mode), (native::ZOOM_1_8, Strip::View)];
+    let Some((lefts, tools)) = native::make_room(after.map(|(id, strip)| (id, strip.width()))) else { return };
     let toolbar = TOOLBAR.load(Relaxed) as HWND;
-    for (window, left) in [(&REDO, undo_end), (&WINDOW, end)] {
-        let window = window.load(Relaxed) as HWND;
-        if left_of(window, toolbar) != left {
+    let strips = after.into_iter().map(|a| a.1).zip(lefts).chain([(Strip::Tools, tools)]);
+    for (window, left) in strips.map(|(strip, left)| (strip.window(), left)) {
+        if native::left_of(window, toolbar) != left {
             SetWindowPos(window, core::ptr::null_mut(), left, 0, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         }
     }
 }
 
-/// Where `window` starts in `toolbar`.
-unsafe fn left_of(window: HWND, toolbar: HWND) -> i32 {
-    let mut origin = POINT::default();
-    ClientToScreen(toolbar, &mut origin);
-    let mut rect = RECT::default();
-    GetWindowRect(window, &mut rect);
-    rect.left - origin.x
-}
-
-unsafe fn current_layout(hwnd: HWND, s: &Status) -> Layout {
-    if hwnd as usize == REDO.load(Relaxed) {
-        return redo_layout();
-    }
-    let toolbar = GetParent(hwnd);
-    let mut client = RECT::default();
-    GetClientRect(toolbar, &mut client);
-    let c = Canvas::new(1, 1);
-    layout(s, client.right - left_of(hwnd, toolbar), |t| c.text_width(t, Font::Normal))
-}
-
 /// Shows the buttons and the status bar as things are now, if that changed.
 pub fn update() {
-    let hwnd = WINDOW.load(Relaxed) as HWND;
-    if hwnd.is_null() {
+    let toolbar = TOOLBAR.load(Relaxed) as HWND;
+    if toolbar.is_null() {
         return;
     }
     let status = mapper::status();
     unsafe {
-        native::write_status(GetAncestor(hwnd, GA_ROOT), &crate::hints::text(&status));
-        let l = current_layout(hwnd, &status);
-        let mut client = RECT::default();
-        GetClientRect(hwnd, &mut client);
-        if client.right != l.width {
-            SetWindowPos(hwnd, core::ptr::null_mut(), 0, 0, l.width, client.bottom, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        native::write_status(GetAncestor(toolbar, GA_ROOT), &crate::hints::text(&status));
+        if LAST.with(|last| last.borrow_mut().replace(status.clone())).as_ref() == Some(&status) {
+            return;
         }
-        if LAST.with(|last| last.borrow_mut().replace(status.clone())) != Some(status) {
-            place_tips(hwnd, &l);
-            InvalidateRect(hwnd, core::ptr::null(), 0);
-            InvalidateRect(REDO.load(Relaxed) as HWND, core::ptr::null(), 0);
+        ShowWindow(Strip::Tools.window(), if status.mode() { SW_SHOWNA } else { SW_HIDE });
+        for strip in STRIPS {
+            let areas: Vec<(RECT, &str)> = areas(strip, &status).into_iter().map(|area| (area, "")).collect();
+            move_tips(TIPS[strip as usize].load(Relaxed) as HWND, strip.window(), &areas);
+            InvalidateRect(strip.window(), core::ptr::null(), 0);
         }
     }
 }
 
-/// Puts the tooltips over the buttons. Those that do not show have none.
-unsafe fn place_tips(hwnd: HWND, l: &Layout) {
-    let area = |command: Command| l.buttons.iter().find(|b| b.command == command).map_or(RECT::default(), |b| RECT { left: b.x, top: 0, right: b.x + b.w, bottom: BUTTON_H });
-    let areas: Vec<(RECT, &str)> = ITEMS.iter().map(|i| (area(i.command), i.tip)).collect();
-    let tips = TIPS.load(Relaxed) as HWND;
-    if tips.is_null() {
-        TIPS.store(add_tips(hwnd, &areas) as usize, Relaxed);
-    } else {
-        move_tips(tips, hwnd, &areas);
-    }
+/// Where `strip` has the button of each of COMMANDS. Those that it does not
+/// have are nowhere, and so are their tooltips.
+fn areas(strip: Strip, s: &Status) -> Vec<RECT> {
+    let buttons = strip.buttons(s);
+    let area = |info: &Info| buttons.iter().find(|b| b.0 == info.command).map_or(RECT::default(), |&(_, x, w)| RECT { left: x, top: 0, right: x + w, bottom: BUTTON_H });
+    COMMANDS.iter().map(area).collect()
 }
 
-/// The button at the mouse position in `lparam`.
-unsafe fn button_at(hwnd: HWND, lparam: isize) -> Option<Button> {
+/// The button of `strip` at the mouse position in `lparam`.
+fn button_at(strip: Strip, lparam: isize) -> Option<Command> {
     let (x, y) = (lparam as i16 as i32, (lparam >> 16) as i16 as i32);
-    let l = current_layout(hwnd, &mapper::status());
-    l.buttons.into_iter().find(|b| (b.x..b.x + b.w).contains(&x) && (0..BUTTON_H).contains(&y))
+    let found = strip.buttons(&mapper::status()).into_iter().find(|&(_, left, w)| (left..left + w).contains(&x))?;
+    (0..BUTTON_H).contains(&y).then_some(found.0)
 }
 
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> isize {
@@ -493,6 +319,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: usize, lpara
 }
 
 unsafe fn handle(hwnd: HWND, msg: u32, lparam: isize) -> Option<isize> {
+    let strip = Strip::of(hwnd)?;
     let set = |state: &'static std::thread::LocalKey<Cell<Option<Command>>>, command: Option<Command>| {
         if state.replace(command) != command {
             InvalidateRect(hwnd, core::ptr::null(), 0);
@@ -504,8 +331,7 @@ unsafe fn handle(hwnd: HWND, msg: u32, lparam: isize) -> Option<isize> {
             let dc = BeginPaint(hwnd, &mut ps);
             let mut client = RECT::default();
             GetClientRect(hwnd, &mut client);
-            let status = mapper::status();
-            render(&current_layout(hwnd, &status), client.bottom, &status, HOVER.get(), PRESSED.get()).show(dc);
+            render(strip, client.bottom, &mapper::status(), HOVER.get(), PRESSED.get()).show(dc);
             EndPaint(hwnd, &ps);
         }
         WM_ERASEBKGND => return Some(1),
@@ -514,30 +340,24 @@ unsafe fn handle(hwnd: HWND, msg: u32, lparam: isize) -> Option<isize> {
                 let mut track = TRACKMOUSEEVENT { size: core::mem::size_of::<TRACKMOUSEEVENT>() as u32, flags: TME_LEAVE, hwnd, hover_time: 0 };
                 TrackMouseEvent(&mut track);
             }
-            set(&HOVER, button_at(hwnd, lparam).map(|b| b.command));
+            set(&HOVER, button_at(strip, lparam));
         }
         WM_MOUSELEAVE => {
             TRACKING.set(false);
             set(&HOVER, None);
         }
-        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => match button_at(hwnd, lparam) {
-            // Like any menu, these open on the press.
-            Some(Button { command: Command::Mapper, x, .. }) => {
-                set(&HOVER, None);
-                mapper::menu(hwnd, corner(hwnd, x));
-                mapper::focus_view();
-                update();
-            }
-            Some(Button { command: Command::ReferencePanel, .. }) => {
-                // The same press closes the panel when it is open.
-                if !crate::reference_panel::just_closed() {
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => match button_at(strip, lparam) {
+            // Like a menu, the panel opens on the press. The same press
+            // closes it when it is open.
+            Some(Command::ReferencePanel) => {
+                if Command::ReferencePanel.enabled(&mapper::status()) && !crate::reference_panel::just_closed() {
                     open_reference_panel();
                 }
             }
-            Some(b) => {
+            Some(command) => {
                 SetCapture(hwnd);
-                set(&HOVER, Some(b.command));
-                set(&PRESSED, Some(b.command));
+                set(&HOVER, Some(command));
+                set(&PRESSED, Some(command));
             }
             None => {}
         },
@@ -545,8 +365,8 @@ unsafe fn handle(hwnd: HWND, msg: u32, lparam: isize) -> Option<isize> {
             if let Some(command) = PRESSED.replace(None) {
                 ReleaseCapture();
                 InvalidateRect(hwnd, core::ptr::null(), 0);
-                if button_at(hwnd, lparam).is_some_and(|b| b.command == command) && enabled(command, &mapper::status()) {
-                    run(command);
+                if button_at(strip, lparam) == Some(command) && command.enabled(&mapper::status()) {
+                    command.run();
                 }
             }
         }
@@ -556,102 +376,52 @@ unsafe fn handle(hwnd: HWND, msg: u32, lparam: isize) -> Option<isize> {
     Some(0)
 }
 
-/// Where what opens under the button at `x` goes on the screen.
-unsafe fn corner(hwnd: HWND, x: i32) -> POINT {
-    let mut corner = POINT { x, y: BUTTON_H };
-    ClientToScreen(hwnd, &mut corner);
-    corner
-}
-
 /// Opens the panel for the reference images under their button.
 pub unsafe fn open_reference_panel() {
-    let hwnd = WINDOW.load(Relaxed) as HWND;
-    let l = current_layout(hwnd, &mapper::status());
-    if let Some(b) = l.buttons.iter().find(|b| b.command == Command::Reference) {
-        crate::reference_panel::open(GetAncestor(hwnd, GA_ROOT), corner(hwnd, b.x));
+    let window = Strip::View.window();
+    if let Some((_, x, _)) = Strip::View.buttons(&mapper::status()).into_iter().find(|b| b.0 == Command::Reference) {
+        let mut corner = POINT { x, y: BUTTON_H };
+        ClientToScreen(window, &mut corner);
+        crate::reference_panel::open(GetAncestor(window, GA_ROOT), corner);
     }
-}
-
-/// Shows or hides the reference images. Without one there is nothing to show
-/// yet, and their panel opens.
-pub unsafe fn press_reference() {
-    run(Command::Reference);
-}
-
-unsafe fn run(command: Command) {
-    match command {
-        Command::Below => overlay::show(!overlay::shown().0, overlay::shown().1),
-        Command::Above => overlay::show(overlay::shown().0, !overlay::shown().1),
-        Command::Use => mapper::use_in_map(true),
-        Command::Blocked => overlay::toggle_blocked(),
-        Command::Reference if mapper::status().references > 0 => mapper::toggle_references(),
-        // The panel has the keyboard until it closes.
-        Command::Reference | Command::ReferencePanel => return open_reference_panel(),
-        // A click on the tool in use goes back to the editor's.
-        Command::Tool(tool) => mapper::set_tool(if mapper::tool() == tool { Tool::Paint } else { tool }),
-        Command::Snap => mapper::toggle_snap(),
-        Command::Redo => mapper::undo(false),
-        Command::Group => mapper::group(true),
-        Command::Ungroup => mapper::group(false),
-        Command::Done => mapper::stop_moving_references(),
-        Command::Mapper => {}
-    }
-    // The keys go on working on the map.
-    mapper::focus_view();
-    update();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn text_width(text: &str) -> i32 {
-        text.len() as i32 * 6
-    }
-
-    fn commands(l: &Layout) -> Vec<Command> {
-        l.buttons.iter().map(|b| b.command).collect()
-    }
-
     fn selecting() -> Status {
         Status { open: true, tagged: true, tool: Tool::Select, selected: 2, ..Default::default() }
     }
 
     #[test]
-    fn a_map_without_the_mapper_has_three_buttons() {
-        let l = layout(&Status { open: true, ..Default::default() }, 1000, text_width);
-        assert_eq!(commands(&l), [Command::Below, Command::Above, Command::Use]);
-        assert!(layout(&Status::default(), 1000, text_width).buttons.is_empty());
-    }
-
-    #[test]
-    fn what_all_tools_share_stays_where_it_is() {
-        let of = |tool| layout(&Status { tool, ..selecting() }, 1000, text_width);
-        let paint = of(Tool::Paint);
-        for tool in [Tool::Place, Tool::Select, Tool::Lasso, Tool::Reference] {
-            assert!(paint.buttons.iter().zip(&of(tool).buttons).all(|(a, b)| (a.command, a.x) == (b.command, b.x)));
-        }
-        assert_eq!(commands(&of(Tool::Reference)).last(), Some(&Command::Done));
-        // One button groups or ungroups, whichever the selection allows.
-        assert_eq!(commands(&of(Tool::Select)).last(), Some(&Command::Group));
+    fn the_buttons_never_change_how_much_space_they_take() {
+        // The editor's five drawing tools.
+        assert_eq!(Strip::Tools.width(), 5 * BUTTON_W);
+        assert_eq!((Strip::Redo.width(), Strip::Mode.width(), Strip::View.width()), (26, 26, 8 + 4 * 26 + 15));
         let group = Status { groups: 1, whole_group: true, ..selecting() };
-        assert_eq!(commands(&layout(&group, 1000, text_width)).last(), Some(&Command::Ungroup));
-        assert_eq!(commands(&layout(&Status { selected: 1, ..selecting() }, 1000, text_width)).last(), Some(&Command::Snap));
+        for s in [selecting(), group, Status { tool: Tool::Reference, ..selecting() }] {
+            for strip in STRIPS {
+                assert_eq!(strip.buttons(&s).last().map(|b| b.1 + b.2), Some(strip.width()));
+            }
+        }
     }
 
     #[test]
-    fn a_narrow_toolbar_loses_labels_and_then_the_least_needed_buttons() {
-        let labels = |width| layout(&selecting(), width, text_width).buttons.iter().filter(|b| b.labeled).count();
-        assert_eq!((labels(1000), labels(480), labels(400), labels(320)), (6, 4, 1, 0));
-        let tools = [Tool::Place, Tool::Select, Tool::Lasso].map(Command::Tool);
-        for width in [130, 187, 230] {
-            let narrow = commands(&layout(&selecting(), width, text_width));
-            assert!(tools.iter().all(|tool| narrow.contains(tool)) && !narrow.contains(&Command::Group), "{width}");
-        }
-        for width in [60, 150, 187, 230, 340, 420, 1000] {
-            let l = layout(&selecting(), width, text_width);
-            assert!(l.width <= width && l.buttons.windows(2).all(|w| w[0].x + w[0].w <= w[1].x), "{width}");
-            assert!(commands(&l).contains(&Command::Mapper), "{width}");
+    fn the_last_tool_button_does_what_the_selection_allows() {
+        let last = |s: Status| Strip::Tools.commands(&s).pop();
+        assert_eq!(last(selecting()), Some(Command::Group));
+        assert_eq!(last(Status { groups: 1, whole_group: true, ..selecting() }), Some(Command::Ungroup));
+        // A group and another object can still become one group.
+        assert_eq!(last(Status { groups: 1, selected: 3, ..selecting() }), Some(Command::Group));
+        assert_eq!(last(Status { tool: Tool::Reference, ..selecting() }), Some(Command::Done));
+    }
+
+    #[test]
+    fn each_button_has_a_tooltip_where_it_is() {
+        for strip in STRIPS {
+            let shown = areas(strip, &selecting()).into_iter().filter(|r| r.right > r.left).count();
+            assert_eq!(shown, strip.commands(&selecting()).len());
         }
     }
 
@@ -660,22 +430,16 @@ mod tests {
     #[ignore]
     fn preview_toolbar() {
         let paint = Status { open: true, tagged: true, shown: (true, true), ..Default::default() };
-        let place = Status { tool: Tool::Place, references: 1, references_shown: true, ..paint.clone() };
-        let group = Status { tool: Tool::Select, selected: 3, groups: 1, whole_group: true, can_redo: true, ..paint.clone() };
         let rows = [
-            (Status { tagged: false, ..paint.clone() }, 1000, Some(Command::Use)),
-            (paint.clone(), 1000, None),
-            (place.clone(), 1000, Some(Command::ReferencePanel)),
-            (group.clone(), 1000, None),
-            (Status { tool: Tool::Lasso, selected: 2, blocked: true, snap: true, ..paint.clone() }, 1000, Some(Command::Group)),
-            (Status { tool: Tool::Reference, ..place }, 1000, None),
-            (group.clone(), 420, None),
-            (group.clone(), 340, None),
-            (group, 230, None),
+            (Status { tagged: false, ..paint.clone() }, Some(Command::Mode)),
+            (Status { tool: Tool::Place, references: 1, references_shown: true, ..paint.clone() }, Some(Command::ReferencePanel)),
+            (Status { tool: Tool::Select, selected: 3, groups: 1, whole_group: true, can_redo: true, ..paint.clone() }, None),
+            (Status { tool: Tool::Lasso, selected: 2, blocked: true, snap: true, ..paint }, Some(Command::Group)),
         ];
-        let measure = Canvas::new(1, 1);
-        for (i, (status, width, hover)) in rows.into_iter().enumerate() {
-            render(&layout(&status, width, |t| measure.text_width(t, Font::Normal)), 27, &status, hover, None).save(&format!("target/toolbar{i}.png"));
+        for (i, (status, hover)) in rows.into_iter().enumerate() {
+            for strip in STRIPS {
+                render(strip, 27, &status, hover, None).save(&format!("target/toolbar{i}_{strip:?}.png"));
+            }
         }
     }
 }

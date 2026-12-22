@@ -1,7 +1,8 @@
-// The window that says how to use the mapper. The Mapper menu opens it.
+// The window that says how to use the mapper. The Parallax menu opens it.
 
+use crate::icons::{self, Icon};
 use crate::sys::*;
-use crate::ui::{self, register, Canvas, Font, Icon};
+use crate::ui::{self, register, Canvas, Font};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
@@ -24,8 +25,9 @@ enum Row {
 }
 
 const LEFT: &[Row] = &[
-    Row::Title("Tools"),
-    Row::Tool(Icon::Paint, "Paint map", "[M]", "The editor's own tools, as always"),
+    Row::Title("Modes"),
+    Row::Tool(Icon::Map, "Map", "[F5]", "The editor's drawing tools"),
+    Row::Tool(Icon::Mode, "Parallax", "[F8]", "Objects anywhere, with these tools:"),
     Row::Tool(Icon::Place, "Place", "[P]", "Puts the palette's tiles anywhere"),
     Row::Tool(Icon::Select, "Select", "[S]", "Click, or drag a rectangle"),
     Row::Tool(Icon::Lasso, "Lasso", "[L]", "Or [Alt+Drag] with any tool"),
@@ -56,7 +58,7 @@ const RIGHT: &[Row] = &[
 
 const NOTES: &[(Icon, &str)] = &[
     (Icon::Above, "Tiles with the star in the tileset's passage settings go above the player, and the others below. Tiles with the X block."),
-    (Icon::Place, "Tiles from another tileset: choose it with the arrow beside the palette's E tab. The map keeps its own tileset, which Paint map shows."),
+    (Icon::Place, "Tiles from another tileset: choose it with the arrow beside the palette's E tab. The map keeps its own tileset, which Map mode shows."),
     (Icon::Delete, "To leave tiles out of the selection, right-click or right-drag them in the palette. Do it again to put them back."),
     (Icon::Blocked, "Blocked cells become region 19, which stops the player. When a cell is free again, the region you painted there comes back."),
 ];
@@ -75,7 +77,7 @@ fn column(c: &mut Canvas, x: i32, mut y: i32, rows: &[Row]) -> i32 {
         let middle = y + ROW / 2;
         match row {
             Row::Tool(icon, name, key, text) => {
-                ui::icon(c, *icon, x, middle - 8, true);
+                icons::draw(c, *icon, x, middle - 8, true);
                 c.text(x + 23, middle, name, Font::Bold, ui::TEXT);
                 c.rich_text(x + 92, middle, key, ui::TEXT);
                 c.rich_text(x + TEXT_LEFT, middle, text, ui::TEXT);
@@ -104,7 +106,7 @@ fn render() -> Canvas {
     c.round_frame(x as f32, y as f32, w as f32, height as f32, 5.0, 0xb7cfee);
     y += 22;
     for (icon, note) in NOTES {
-        ui::icon(&mut c, *icon, x + 10, y - 8, true);
+        icons::draw(&mut c, *icon, x + 10, y - 8, true);
         c.rich_text(x + 34, y, note, ui::TEXT);
         y += 27;
     }
@@ -114,7 +116,7 @@ fn render() -> Canvas {
 static WINDOW: AtomicUsize = AtomicUsize::new(0);
 
 pub unsafe fn install() {
-    register(CLASS_NAME, window_proc);
+    register(CLASS_NAME, 0, window_proc);
 }
 
 /// Opens the window over the main window `frame`, or closes it when it is

@@ -15,7 +15,8 @@ use crate::palette::{self, LeftOut};
 use crate::patch;
 use crate::sys::*;
 use crate::tileset::TILE;
-use crate::ui::{self, add_tips, mix, register, Canvas, Icon};
+use crate::icons::{self, Icon};
+use crate::ui::{add_tips, mix, register, Canvas};
 use std::cell::RefCell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
@@ -90,7 +91,7 @@ thread_local! {
 
 /// Registers the button's window class and takes over the editor's painting.
 pub unsafe fn install() {
-    register(CLASS_NAME, button_proc);
+    register(CLASS_NAME, 0, button_proc);
     // EndPaint first: without it, nothing would show the bitmap.
     let Some(end) = patch::hook_import("user32.dll", "EndPaint", end_paint as EndPaintFn as usize) else {
         crate::log!("the editor does not import EndPaint; left out tiles will not show");
@@ -467,6 +468,6 @@ fn render(on: bool, hover: bool) -> Canvas {
             canvas.put(x, y, if edge { BORDER } else { mix(fill, 0xffffff, if hover { HOVER_WHITE } else { 0.0 }) });
         }
     }
-    ui::icon(&mut canvas, Icon::More, 1, 2, true);
+    icons::draw(&mut canvas, Icon::More, 2, 1, true);
     canvas
 }
