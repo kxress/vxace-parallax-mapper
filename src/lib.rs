@@ -16,6 +16,7 @@ mod log;
 mod mapper;
 mod overlay;
 mod palette;
+mod palette_view;
 mod passage;
 mod patch;
 mod ruby;
@@ -90,6 +91,7 @@ pub unsafe extern "C" fn RGSSInitialize3(_module: HMODULE) -> usize {
     if overlay::install() {
         hotkeys::install();
         layer_buttons::install();
+        palette_view::install();
     }
     result
 }

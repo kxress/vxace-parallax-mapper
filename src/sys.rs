@@ -57,6 +57,25 @@ pub struct BITMAPINFOHEADER {
     pub bi_clr_important: u32,
 }
 
+impl BITMAPINFOHEADER {
+    /// A 32-bit image whose rows go from the top down.
+    pub fn top_down(width: i32, height: i32) -> BITMAPINFOHEADER {
+        BITMAPINFOHEADER {
+            bi_size: core::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            bi_width: width,
+            bi_height: -height,
+            bi_planes: 1,
+            bi_bit_count: 32,
+            bi_compression: 0,
+            bi_size_image: 0,
+            bi_x_pels_per_meter: 0,
+            bi_y_pels_per_meter: 0,
+            bi_clr_used: 0,
+            bi_clr_important: 0,
+        }
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct DIBSECTION {
@@ -148,6 +167,7 @@ pub const WM_KEYUP: u32 = 0x0101;
 pub const WM_SYSKEYDOWN: u32 = 0x0104;
 pub const WM_SYSKEYUP: u32 = 0x0105;
 pub const GWL_WNDPROC: i32 = -4;
+pub const GWL_STYLE: i32 = -16;
 pub const SB_HORZ: i32 = 0;
 pub const SB_VERT: i32 = 1;
 pub const MB_ICONWARNING: u32 = 0x30;
@@ -158,6 +178,7 @@ pub const WM_CAPTURECHANGED: u32 = 0x0215;
 pub const WM_MOUSELEAVE: u32 = 0x02a3;
 pub const WS_CHILD: u32 = 0x4000_0000;
 pub const WS_VISIBLE: u32 = 0x1000_0000;
+pub const WS_CLIPCHILDREN: u32 = 0x0200_0000;
 pub const WS_POPUP: u32 = 0x8000_0000;
 pub const WS_EX_TOPMOST: u32 = 0x8;
 pub const WS_EX_NOPARENTNOTIFY: u32 = 0x4;
@@ -239,6 +260,10 @@ extern "system" {
     pub fn SetCapture(hwnd: HWND) -> HWND;
     pub fn ReleaseCapture() -> BOOL;
     pub fn TrackMouseEvent(track: *mut TRACKMOUSEEVENT) -> BOOL;
+    pub fn GetWindowLongW(hwnd: HWND, index: i32) -> i32;
+    pub fn GetParent(hwnd: HWND) -> HWND;
+    pub fn GetDC(hwnd: HWND) -> HDC;
+    pub fn ReleaseDC(hwnd: HWND, dc: HDC) -> i32;
     pub fn SetWindowLongW(hwnd: HWND, index: i32, value: i32) -> i32;
     pub fn CallWindowProcW(proc: usize, hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> isize;
     pub fn GetScrollPos(hwnd: HWND, bar: i32) -> i32;
@@ -263,6 +288,13 @@ extern "system" {
 extern "system" {
     pub fn GetObjectW(obj: HGDIOBJ, size: i32, out: *mut c_void) -> i32;
     pub fn GdiFlush() -> BOOL;
+    pub fn CreateCompatibleDC(dc: HDC) -> HDC;
+    pub fn DeleteDC(dc: HDC) -> BOOL;
+    pub fn SelectObject(dc: HDC, obj: HGDIOBJ) -> HGDIOBJ;
+    pub fn DeleteObject(obj: HGDIOBJ) -> BOOL;
+    pub fn CreateDIBSection(dc: HDC, info: *const BITMAPINFOHEADER, usage: u32, bits: *mut *mut c_void, section: HANDLE, offset: u32) -> HGDIOBJ;
+    /// `blend` is a BLENDFUNCTION, four bytes passed by value.
+    pub fn GdiAlphaBlend(dc: HDC, x: i32, y: i32, w: i32, h: i32, src: HDC, sx: i32, sy: i32, sw: i32, sh: i32, blend: u32) -> BOOL;
     pub fn SetDIBitsToDevice(
         dc: HDC,
         x: i32,

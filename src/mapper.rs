@@ -183,6 +183,7 @@ pub fn set_mode(on: bool) {
 /// window. Takes over the window's mouse messages the first time.
 pub unsafe fn attach(view: *mut u8, hwnd: HWND) {
     VIEW.store(view as usize, Relaxed);
+    crate::palette_view::attach(view);
     if VIEW_HWND.load(Relaxed) == hwnd as usize {
         return;
     }
@@ -545,7 +546,8 @@ impl Mapper {
         self.select(Vec::new());
         let brush = palette::brush(view).filter(|b| b.tiles.iter().flatten().any(|&id| self.tileset.draws(id)));
         let Some(brush) = brush else {
-            // Region mode, or only autotiles, which sprites do not hold.
+            // Region mode, every tile left out, or only autotiles, which
+            // sprites do not hold.
             MessageBeep(MB_ICONWARNING);
             return false;
         };

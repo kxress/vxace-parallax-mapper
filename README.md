@@ -48,6 +48,8 @@ While the button is on, the map view works like this:
 | Esc | drops the pick, or else turns the button off |
 | Right click | copies a map tile to the palette, as usual |
 
+To place an object that doesn't fill a rectangle, leave tiles out of the selection. Select the rectangle around the object, click the button to the right of the palette's E tab, then click or drag over the tiles you don't want. They turn dark, with a red X. Click one again to put it back. The tiles stay out after you turn the button off. While it is on, you can still select other tiles by starting outside the current selection. A new selection has all its tiles. The editor's own drawing tools skip the left out tiles too, and leave the map as it was there.
+
 Each block of tiles you place is a sprite. Tiles with the star in the tileset's passage settings go above the player, and the others below it, as when you paint them. So a tree whose top has the star and whose trunk doesn't is one sprite, with its top over the player and its trunk under. Where sprites overlap, the one whose bottom edge is lower on the map covers the other. With the same bottom edge, the one placed later is on top.
 
 A rectangle or a line picks the sprites whose middle is inside it. The middle is the center of the bounding box of the tiles a sprite shows; tiles on a layer hidden with the first or second toolbar button don't count. Releasing Alt after drawing a line doesn't open the editor's menu bar.

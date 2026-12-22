@@ -167,7 +167,8 @@ unsafe fn add_to_toolbar(hwnd: HWND) {
         return;
     }
     WINDOW.store(window as usize, Relaxed);
-    add_tips(window);
+    let tips: Vec<(RECT, &str)> = (0..).map(button_rect).zip(TIPS).collect();
+    add_tips(window, &tips);
     crate::log!("layer buttons {:x} on toolbar {:x}", window as usize, toolbar as usize);
 }
 
@@ -182,7 +183,8 @@ unsafe fn find_toolbar(frame: HWND) -> Option<HWND> {
     None
 }
 
-unsafe fn add_tips(window: HWND) {
+/// Shows each text of `areas` as a tooltip over its part of `window`.
+pub unsafe fn add_tips(window: HWND, areas: &[(RECT, &str)]) {
     let init = INITCOMMONCONTROLSEX { size: core::mem::size_of::<INITCOMMONCONTROLSEX>() as u32, icc: ICC_BAR_CLASSES };
     InitCommonControlsEx(&init);
     let tips = CreateWindowExW(
@@ -202,7 +204,7 @@ unsafe fn add_tips(window: HWND) {
     if tips.is_null() {
         return;
     }
-    for (i, tip) in TIPS.iter().enumerate() {
+    for (i, &(rect, tip)) in areas.iter().enumerate() {
         // The tooltip control keeps its own copy of the text.
         let text = wide(tip);
         let info = TOOLINFOW {
@@ -210,7 +212,7 @@ unsafe fn add_tips(window: HWND) {
             flags: TTF_SUBCLASS,
             hwnd: window,
             id: i,
-            rect: button_rect(i as i32),
+            rect,
             instance: core::ptr::null_mut(),
             text: text.as_ptr(),
         };
@@ -318,26 +320,11 @@ unsafe fn paint(hwnd: HWND) {
     let (lower, upper) = overlay::shown();
     let checked = [lower, upper, crate::mapper::mode(), overlay::SHOW_PASSAGE.load(Relaxed)];
     let canvas = render(client.right, client.bottom, checked, HOVER.load(Relaxed), PRESSED.load(Relaxed));
-    let header = BITMAPINFOHEADER {
-        bi_size: core::mem::size_of::<BITMAPINFOHEADER>() as u32,
-        bi_width: canvas.width,
-        // Negative: the rows go from the top down.
-        bi_height: -canvas.height,
-        bi_planes: 1,
-        bi_bit_count: 32,
-        bi_compression: 0,
-        bi_size_image: 0,
-        bi_x_pels_per_meter: 0,
-        bi_y_pels_per_meter: 0,
-        bi_clr_used: 0,
-        bi_clr_important: 0,
-    };
-    let (w, h) = (canvas.width as u32, canvas.height as u32);
-    SetDIBitsToDevice(dc, 0, 0, w, h, 0, 0, 0, h, canvas.pixels.as_ptr().cast(), &header, DIB_RGB_COLORS);
+    canvas.show(dc);
     EndPaint(hwnd, &ps);
 }
 
-struct Canvas {
+pub struct Canvas {
     width: i32,
     height: i32,
     /// 0xRRGGBB, which is the byte order a 32-bit DIB wants.
@@ -345,7 +332,19 @@ struct Canvas {
 }
 
 impl Canvas {
-    fn put(&mut self, x: i32, y: i32, color: u32) {
+    pub fn new(width: i32, height: i32) -> Canvas {
+        let (width, height) = (width.max(1), height.max(1));
+        Canvas { width, height, pixels: vec![0; (width * height) as usize] }
+    }
+
+    /// Copies the canvas to the top left corner of `dc`.
+    pub unsafe fn show(&self, dc: HDC) {
+        let (w, h) = (self.width as u32, self.height as u32);
+        let header = BITMAPINFOHEADER::top_down(self.width, self.height);
+        SetDIBitsToDevice(dc, 0, 0, w, h, 0, 0, 0, h, self.pixels.as_ptr().cast(), &header, DIB_RGB_COLORS);
+    }
+
+    pub fn put(&mut self, x: i32, y: i32, color: u32) {
         if (0..self.width).contains(&x) && (0..self.height).contains(&y) {
             self.pixels[(y * self.width + x) as usize] = color;
         }
@@ -353,8 +352,7 @@ impl Canvas {
 }
 
 fn render(width: i32, height: i32, checked: [bool; BUTTONS as usize], hover: i32, pressed: i32) -> Canvas {
-    let (width, height) = (width.max(1), height.max(1));
-    let mut canvas = Canvas { width, height, pixels: vec![0; (width * height) as usize] };
+    let mut canvas = Canvas::new(width, height);
     for y in 0..height {
         let color = BACKGROUND[(y as usize).min(BACKGROUND.len() - 1)];
         for x in 0..width {
@@ -425,7 +423,7 @@ fn frame(canvas: &mut Canvas, left: i32, white: u32) {
     }
 }
 
-fn mix_white(color: u32, white: u32) -> u32 {
+pub fn mix_white(color: u32, white: u32) -> u32 {
     let channel = |shift: u32| {
         let c = (color >> shift) & 0xff;
         (c + (0xff - c) * white / 100) << shift

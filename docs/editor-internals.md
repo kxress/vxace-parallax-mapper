@@ -22,10 +22,11 @@ The palette keeps the tiles the next click paints, its brush:
 | `+0x16e3f0` | brush height in tiles |
 | `+0x16e3f4` | tab of the selection: 0 A, 1 B, 2 C, 3 D, 4 E |
 | `+0x16e3f8` | selection RECT in palette tiles, right and bottom exclusive; empty after a right click on the map |
+| `+0x17487c` | tab the palette shows, numbered like the selection's |
 | `+0x17489c` | nonzero in region mode |
 | `+0x8c + layer * 0x7a120 + row * 0x3e8 + col * 2` | brush tile ID, u16, for map layers 0 to 2; 0xffff leaves that layer as it is |
 
-Selecting tiles in the palette fills the brush (tabs B to E put the tile in layer 2 and 0xffff in layers 0 and 1). A right click on the map copies that map tile's three layers into the brush. The function that fills it from the palette is 0x4fb250 (`original`: 0x4d1a30).
+Selecting tiles in the palette fills the brush (tabs B to E put the tile in layer 2 and 0xffff in layers 0 and 1). Switching tabs changes neither the selection nor the brush. The DLL leaves a tile out of the selection by writing 0xffff to all three of its brush layers. The editor's drawing tools also skip such tiles. A right click on the map copies that map tile's three layers into the brush. The function that fills it from the palette is 0x4fb250 (`original`: 0x4d1a30).
 
 ## Mouse to map
 
