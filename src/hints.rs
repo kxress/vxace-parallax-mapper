@@ -16,7 +16,7 @@ pub fn text(s: &Status) -> String {
     let mut parts: Vec<String> = Vec::new();
     let mut add = |part: &str| parts.push(part.to_string());
     if s.shown == (false, false) && s.tool != Tool::Reference {
-        // The user may want them hidden, but then no object shows.
+        // The user hid them in the mode. No object shows then.
         for part in ["Both layers are hidden", "F2: show below the player", "F3: show above the player"] {
             add(part);
         }

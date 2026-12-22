@@ -446,6 +446,11 @@ pub fn set_tool(tool: Tool) {
         SENDING.store(true, Relaxed);
         unsafe { SendMessageW(frame, WM_COMMAND, EDITOR_MAP_MODE, 0) };
         SENDING.store(false, Relaxed);
+        if tool != Tool::Reference && overlay::shown() == (false, false) {
+            // The user may have forgotten that they are hidden, and then no
+            // object would show. Hidden again in the mode, they stay so.
+            overlay::show(true, true);
+        }
     }
     if tool == Tool::Reference {
         with(|m| m.show_references(true));
