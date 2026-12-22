@@ -301,7 +301,7 @@ pub enum Icon {
     More,
     Picture,
     AddPicture,
-    Stretch,
+    Cover,
     Actual,
 }
 
@@ -448,7 +448,7 @@ pub fn icon(canvas: &mut Canvas, icon: Icon, x: i32, y: i32, on: bool) {
                 p.line(&[(11.6, 2.5), (11.6, 6.3)], 1.4, 0xffffff);
             }
         }
-        Icon::Stretch => {
+        Icon::Cover => {
             p.square(1.8, 1.8, 12.4, 0xf6f9fd, INK);
             for (x, y, d) in [(4.0, 4.0, 1.0), (12.0, 12.0, -1.0)] {
                 p.line(&[(x + 3.6 * d, y), (x, y), (x, y + 3.6 * d)], 1.4, BLUE);
@@ -503,7 +503,7 @@ mod tests {
     #[ignore]
     fn preview_icons() {
         use Icon::*;
-        let all = [Paint, Place, Select, Lasso, Grid, Undo, Redo, Group, Ungroup, Delete, Below, Above, Blocked, Help, More, Picture, AddPicture, Stretch, Actual];
+        let all = [Paint, Place, Select, Lasso, Grid, Undo, Redo, Group, Ungroup, Delete, Below, Above, Blocked, Help, More, Picture, AddPicture, Cover, Actual];
         let mut c = Canvas::new(all.len() as i32 * 24 + 8, 60);
         c.gradient(0, 0, c.width, c.height, 0xe3efff, 0xc6dfff);
         for (i, &i2) in all.iter().enumerate() {

@@ -46,7 +46,7 @@ pub enum Command {
     ShowReferences,
     AddReference,
     MatchReference,
-    StretchReference,
+    CoverReference,
     /// The slider for a reference image's opacity.
     Opacity,
 }
@@ -113,7 +113,7 @@ const TILESET: i32 = 1000;
 const REFERENCE_ITEMS: [Item; 3] = [
     item(Command::AddReference, Icon::AddPicture, "Add image...", 2, "Add a reference image\nPNG, JPEG, BMP, GIF or TIFF. The project keeps a copy, which does not go into the game."),
     item(Command::MatchReference, Icon::Actual, "1:1", 1, "Original size, from the map's top left corner\nThe size and place of a new image."),
-    item(Command::StretchReference, Icon::Stretch, "Stretch to map", 1, "Make the image exactly as large as the map\nThe shape changes if it doesn't match the map's."),
+    item(Command::CoverReference, Icon::Cover, "Cover map", 1, "Resize the image to cover the map\nIt keeps its shape, so some of it can be outside the map."),
 ];
 const EXTRA: i32 = 2000;
 const OPACITY: i32 = 3000;
@@ -245,7 +245,7 @@ fn enabled(command: Command, s: &Status) -> bool {
         Command::Ungroup => s.groups > 0,
         Command::Delete => s.selected > 0 || (s.tool == Tool::Reference && s.reference_opacity.is_some()),
         Command::ShowReferences => s.references > 0,
-        Command::MatchReference | Command::StretchReference | Command::Opacity => s.reference_opacity.is_some(),
+        Command::MatchReference | Command::CoverReference | Command::Opacity => s.reference_opacity.is_some(),
         Command::Snap => s.tool != Tool::Paint,
         _ => true,
     }
@@ -681,7 +681,7 @@ unsafe fn run(hwnd: HWND, command: Command, x: i32) {
         Command::ShowReferences => mapper::toggle_references(),
         Command::AddReference => mapper::add_reference(),
         Command::MatchReference => mapper::match_reference(),
-        Command::StretchReference => mapper::stretch_reference(),
+        Command::CoverReference => mapper::cover_reference(),
         Command::Opacity => {}
         Command::Help => crate::help::show(GetAncestor(hwnd, GA_ROOT)),
         Command::More => {

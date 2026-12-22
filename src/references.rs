@@ -9,10 +9,10 @@
 // project except those. Map013.txt:
 //
 //   shown	1
-//   castle.png	64	-32	1200	800	50
+//   castle.png	64	-32	1200	50
 //
-// A picture has its file, left, top, width and height in map pixels, and its
-// opacity in percent, separated by tabs.
+// A picture has its file, left, top and width in map pixels, and its opacity
+// in percent, separated by tabs.
 
 use crate::fog_image::FogImage;
 use std::path::{Path, PathBuf};
@@ -33,8 +33,6 @@ pub struct Reference {
     pub x: i32,
     pub y: i32,
     pub width: i32,
-    /// Its height on the map for each pixel of its width.
-    pub aspect: f64,
     /// In percent.
     pub opacity: u8,
     /// The width and height of the picture in the file. The image can have
@@ -45,8 +43,13 @@ pub struct Reference {
 }
 
 impl Reference {
+    /// The picture's height for each pixel of its width.
+    fn aspect(&self) -> f64 {
+        self.size.1 as f64 / self.size.0.max(1) as f64
+    }
+
     pub fn rect(&self) -> Rect {
-        (self.x, self.y, self.width, ((self.width as f64 * self.aspect).round() as i32).max(1))
+        (self.x, self.y, self.width, ((self.width as f64 * self.aspect()).round() as i32).max(1))
     }
 
     /// The corners, from the top left one clockwise.
@@ -55,11 +58,11 @@ impl Reference {
         [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
     }
 
-    /// Moves corner `corner` to `point` as far as its shape on the map allows.
+    /// Moves corner `corner` to `point` as far as the picture's shape allows.
     /// The opposite corner stays.
     pub fn resize(&mut self, corner: usize, opposite: (i32, i32), point: (i32, i32)) {
         let (dx, dy) = ((point.0 - opposite.0).abs() as f64, (point.1 - opposite.1).abs() as f64);
-        self.width = (dx.max(dy / self.aspect).round() as i32).max(MIN_WIDTH);
+        self.width = (dx.max(dy / self.aspect()).round() as i32).max(MIN_WIDTH);
         let (_, _, w, h) = self.rect();
         self.x = if corner == 0 || corner == 3 { opposite.0 - w } else { opposite.0 };
         self.y = if corner < 2 { opposite.1 - h } else { opposite.1 };
@@ -68,13 +71,15 @@ impl Reference {
     /// Puts the picture on the map pixel by pixel, from the map's top left
     /// corner, where a parallax of the game would be.
     pub fn match_pixels(&mut self) {
-        self.stretch(self.size);
+        (self.x, self.y, self.width) = (0, 0, self.size.0);
     }
 
-    /// Makes the picture as large as the map, whatever its own shape.
-    pub fn stretch(&mut self, (width, height): (i32, i32)) {
-        (self.x, self.y, self.width) = (0, 0, width);
-        self.aspect = height as f64 / width.max(1) as f64;
+    /// Makes the picture just large enough to cover a map of `map` pixels from
+    /// its top left corner. It keeps its shape, so some of it can be outside.
+    pub fn cover(&mut self, map: (i32, i32)) {
+        let (w, h) = (self.size.0.max(1) as i64, self.size.1.max(1) as i64);
+        let wide_enough = (map.1 as i64 * w + h - 1) / h;
+        (self.x, self.y, self.width) = (0, 0, map.0.max(wide_enough as i32));
     }
 }
 
@@ -175,11 +180,10 @@ fn parse(text: &str) -> References {
         let fields: Vec<&str> = line.split('\t').collect();
         match fields[..] {
             ["shown", shown] => references.shown = shown.trim() != "0",
-            [file, x, y, width, height, opacity] => {
-                let (Ok(x), Ok(y), Ok(width), Ok(height), Ok(opacity)) = (x.parse(), y.parse(), width.parse::<i32>(), height.parse::<i32>(), opacity.trim().parse::<u8>()) else { continue };
-                let (width, height) = (width.max(1), height.max(1));
+            [file, x, y, width, opacity] => {
+                let (Ok(x), Ok(y), Ok(width), Ok(opacity)) = (x.parse(), y.parse(), width.parse::<i32>(), opacity.trim().parse::<u8>()) else { continue };
                 let opacity = opacity.clamp(*OPACITY.start(), *OPACITY.end());
-                references.list.push(Reference { file: file.into(), x, y, width, aspect: height as f64 / width as f64, opacity, size: (width, height), image: None });
+                references.list.push(Reference { file: file.into(), x, y, width: width.max(MIN_WIDTH), opacity, size: (1, 1), image: None });
             }
             _ => {}
         }
@@ -190,8 +194,7 @@ fn parse(text: &str) -> References {
 fn to_text(references: &References) -> String {
     let mut text = format!("shown\t{}\n", references.shown as u8);
     for r in &references.list {
-        let (x, y, width, height) = r.rect();
-        text += &format!("{}\t{x}\t{y}\t{width}\t{height}\t{}\n", r.file, r.opacity);
+        text += &format!("{}\t{}\t{}\t{}\t{}\n", r.file, r.x, r.y, r.width, r.opacity);
     }
     text
 }
@@ -233,9 +236,7 @@ pub fn import(source: &Path) -> Result<Reference, String> {
         Err(_) => true,
     });
     std::fs::write(Path::new(FOLDER).join(&file), &bytes).map_err(|e| format!("{FOLDER}: {e}"))?;
-    let mut reference = Reference { file, x: 0, y: 0, width: 0, aspect: 0.0, opacity: 50, size, image: Some(Arc::new(FogImage::new(pixels))) };
-    reference.match_pixels();
-    Ok(reference)
+    Ok(Reference { file, x: 0, y: 0, width: size.0, opacity: 50, size, image: Some(Arc::new(FogImage::new(pixels))) })
 }
 
 /// The name of `source`, with a number when `usable` says that another file
@@ -253,16 +254,16 @@ mod tests {
 
     /// A picture twice as wide as it is high.
     fn wide(x: i32, y: i32, width: i32) -> Reference {
-        Reference { file: "a.png".into(), x, y, width, aspect: 0.5, opacity: 50, size: (200, 100), image: None }
+        Reference { file: "a.png".into(), x, y, width, opacity: 50, size: (200, 100), image: None }
     }
 
     #[test]
     fn a_file_reads_back_as_it_was_written() {
         let references = References { list: vec![wide(64, -32, 1200), Reference { file: "two words.jpg".into(), opacity: 80, ..wide(0, 0, 90) }], ..Default::default() };
         let text = to_text(&references);
-        assert_eq!(text, "shown\t0\na.png\t64\t-32\t1200\t600\t50\ntwo words.jpg\t0\t0\t90\t45\t80\n");
+        assert_eq!(text, "shown\t0\na.png\t64\t-32\t1200\t50\ntwo words.jpg\t0\t0\t90\t80\n");
         assert_eq!(to_text(&parse(&text)), text);
-        assert_eq!(parse("nonsense\na.png\tx\t0\t9\t9\t50\n").list.len(), 0);
+        assert_eq!(parse("nonsense\na.png\tx\t0\t9\t50\n").list.len(), 0);
         assert!(parse("").shown);
     }
 
@@ -283,14 +284,12 @@ mod tests {
     }
 
     #[test]
-    fn a_stretched_picture_covers_the_map() {
+    fn covers_the_map_and_keeps_its_shape() {
         let mut r = wide(30, 40, 77);
-        r.stretch((600, 900));
-        assert_eq!(r.rect(), (0, 0, 600, 900));
-        // Its corners keep that shape, and so does the file.
-        r.resize(2, (0, 0), (200, 0));
-        assert_eq!(r.rect(), (0, 0, 200, 300));
-        assert_eq!(parse(&to_text(&References { list: vec![r.clone()], ..Default::default() })).list[0].rect(), r.rect());
+        for (map, size) in [((600, 900), (1800, 900)), ((600, 100), (600, 300)), ((400, 200), (400, 200)), ((50, 25), (50, 25))] {
+            r.cover(map);
+            assert_eq!(r.rect(), (0, 0, size.0, size.1));
+        }
         r.match_pixels();
         assert_eq!(r.rect(), (0, 0, 200, 100));
     }

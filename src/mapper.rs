@@ -496,10 +496,10 @@ unsafe fn show_top_left(width: i32, height: i32) {
 }
 
 /// Covers the map with the selected reference image.
-pub fn stretch_reference() {
+pub fn cover_reference() {
     with(|m| {
         let map = m.map_size;
-        m.change_reference(|r| r.stretch(map));
+        m.change_reference(|r| r.cover(map));
     });
     overlay::redraw();
 }
@@ -746,10 +746,10 @@ unsafe fn selection_menu(hwnd: HWND, at: POINT) {
 /// The menu of a right click with the Reference tool.
 unsafe fn reference_menu(hwnd: HWND, at: POINT) {
     let one = with(|m| m.references().selected.is_some());
-    match popup_menu(hwnd, at, &[("Add image...", true), ("", false), ("1:1 from the top left corner", one), ("Stretch to map", one), ("Remove\tDel", one)], None) {
+    match popup_menu(hwnd, at, &[("Add image...", true), ("", false), ("1:1 from the top left corner", one), ("Cover map", one), ("Remove\tDel", one)], None) {
         Some(0) => add_reference(),
         Some(2) => match_reference(),
-        Some(3) => stretch_reference(),
+        Some(3) => cover_reference(),
         Some(4) => delete(),
         _ => {}
     }
