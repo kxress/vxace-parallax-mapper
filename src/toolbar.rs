@@ -97,7 +97,7 @@ const fn item(command: Command, icon: Option<Icon>, label: &'static str, kept: b
     Item { command, icon, label, kept, tip }
 }
 
-const ITEMS: [Item; 14] = [
+const ITEMS: [Item; 15] = [
     item(Command::Below, Some(Icon::Below), "", false, "Show layers below the player (F2)"),
     item(Command::Above, Some(Icon::Above), "", false, "Show layers above the player (F3)"),
     item(Command::Use, Some(Icon::Place), "Use mapper...", true, "Use the parallax mapper in this map\nPut tiles anywhere on the map, off the grid, and have them block the player."),
@@ -105,7 +105,9 @@ const ITEMS: [Item; 14] = [
     item(Command::Reference, Some(Icon::Picture), "", false, "Show or hide the reference image (R)\nOnly the editor shows it, never the game."),
     item(Command::ReferencePanel, None, "", false, "Add a reference image, or change its opacity, size and position"),
     item(Command::Tool(Tool::Place), Some(Icon::Place), "Place", true, "Place (P)\nPuts the tiles selected in the palette anywhere on the map, as one object."),
-    item(Command::Tool(Tool::Select), Some(Icon::Select), "Select", true, "Select (S)\nClick an object to select it and drag to move it.\nDrag from empty ground for a rectangle, or with Alt for a lasso."),
+    item(Command::Tool(Tool::Select), Some(Icon::Select), "Select", true, "Select (S)\nClick an object to select it and drag to move it.\nDrag from empty ground for a rectangle."),
+    item(Command::Tool(Tool::Lasso), Some(Icon::Lasso), "Lasso", true, "Lasso (L)
+Draw a line around the objects to select. Alt+drag does it with any tool."),
     item(Command::Mapper, None, "Mapper", true, "All the mapper's commands, and help"),
     item(Command::Snap, Some(Icon::Grid), "Snap", false, "Snap to grid (G)\nWhat you place or move lines up with the map's grid.\nHold Shift to do the opposite."),
     item(Command::Redo, Some(Icon::Redo), "", false, "Redo (Ctrl+Y)"),
@@ -129,7 +131,7 @@ fn groups(s: &Status) -> Vec<Vec<Command>> {
     }
     let mut groups = vec![
         vec![Command::Below, Command::Above, Command::Blocked, Command::Reference, Command::ReferencePanel],
-        vec![Command::Tool(Tool::Place), Command::Tool(Tool::Select)],
+        vec![Command::Tool(Tool::Place), Command::Tool(Tool::Select), Command::Tool(Tool::Lasso)],
         vec![Command::Mapper],
     ];
     match s.tool {
@@ -163,8 +165,27 @@ struct Layout {
     width: i32,
 }
 
+/// What goes away first on a narrow toolbar. The tools stay as long as they
+/// can, and the menu, which is not here, always does. What is not in the menu
+/// has a key.
+const LEAST_NEEDED: [Command; 13] = [
+    Command::Group,
+    Command::Ungroup,
+    Command::Snap,
+    Command::ReferencePanel,
+    Command::Reference,
+    Command::Blocked,
+    Command::Above,
+    Command::Below,
+    Command::Tool(Tool::Lasso),
+    Command::Tool(Tool::Select),
+    Command::Tool(Tool::Place),
+    Command::Done,
+    Command::Use,
+];
+
 /// Places the buttons for `s` in at most `width` pixels. Labels go away
-/// first, then the last buttons, but never the menu, which has them all.
+/// first, then buttons.
 fn layout(s: &Status, width: i32, text_width: impl Fn(&str) -> i32) -> Layout {
     let mut groups = groups(s);
     for level in 0..3 {
@@ -173,14 +194,15 @@ fn layout(s: &Status, width: i32, text_width: impl Fn(&str) -> i32) -> Layout {
             return l;
         }
     }
-    loop {
-        let l = place(&groups, 3, &text_width);
-        let last = groups.iter_mut().rev().find(|g| g.iter().any(|&c| c != Command::Mapper));
-        match last {
-            Some(group) if l.width > width => _ = group.pop(),
-            _ => return l,
+    let mut l = place(&groups, 3, &text_width);
+    for command in LEAST_NEEDED {
+        if l.width <= width {
+            break;
         }
+        groups.iter_mut().for_each(|g| g.retain(|&c| c != command));
+        l = place(&groups, 3, &text_width);
     }
+    l
 }
 
 /// Places the buttons of `groups`, with fewer labels for a higher `level`.
@@ -231,8 +253,6 @@ fn checked(command: Command, s: &Status) -> bool {
         Command::Above => s.shown.1,
         Command::Blocked => s.blocked,
         Command::Reference => s.references_shown,
-        // The lasso also selects, and has no button.
-        Command::Tool(Tool::Select) => matches!(s.tool, Tool::Select | Tool::Lasso),
         Command::Tool(tool) => s.tool == tool,
         Command::Snap => s.snap,
         _ => false,
@@ -260,8 +280,7 @@ fn render(l: &Layout, height: i32, s: &Status, hover: Option<Command>, pressed: 
             frame(&mut c, b.x, b.w, HOVER_WHITE);
         }
         let item = item_of(b.command);
-        let icon = if b.command == Command::Tool(Tool::Select) && s.tool == Tool::Lasso { Some(Icon::Lasso) } else { item.icon };
-        let text_x = match icon {
+        let text_x = match item.icon {
             Some(icon) => {
                 ui::icon(&mut c, icon, b.x + ICON_LEFT, ICON_TOP, on);
                 b.x + ICON_LEFT + ICON + 4
@@ -271,7 +290,7 @@ fn render(l: &Layout, height: i32, s: &Status, hover: Option<Command>, pressed: 
         if b.labeled {
             c.text(text_x, BUTTON_H / 2, item.label, Font::Normal, if on { ui::TEXT } else { ui::TEXT_OFF });
         }
-        if icon.is_none() {
+        if item.icon.is_none() {
             ui::icon(&mut c, Icon::More, b.x + b.w - ICON, ICON_TOP, true);
         }
     }
@@ -621,11 +640,14 @@ mod tests {
     }
 
     #[test]
-    fn a_narrow_toolbar_loses_labels_and_then_the_last_buttons() {
+    fn a_narrow_toolbar_loses_labels_and_then_the_least_needed_buttons() {
         let labels = |width| layout(&selecting(), width, text_width).buttons.iter().filter(|b| b.labeled).count();
-        assert_eq!((labels(1000), labels(420), labels(350), labels(300)), (5, 3, 1, 0));
-        let narrow = layout(&selecting(), 230, text_width);
-        assert!(commands(&narrow).contains(&Command::Mapper) && !commands(&narrow).contains(&Command::Group));
+        assert_eq!((labels(1000), labels(480), labels(400), labels(320)), (6, 4, 1, 0));
+        let tools = [Tool::Place, Tool::Select, Tool::Lasso].map(Command::Tool);
+        for width in [130, 187, 230] {
+            let narrow = commands(&layout(&selecting(), width, text_width));
+            assert!(tools.iter().all(|tool| narrow.contains(tool)) && !narrow.contains(&Command::Group), "{width}");
+        }
         for width in [60, 150, 187, 230, 340, 420, 1000] {
             let l = layout(&selecting(), width, text_width);
             assert!(l.width <= width && l.buttons.windows(2).all(|w| w[0].x + w[0].w <= w[1].x), "{width}");
