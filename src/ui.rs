@@ -148,6 +148,17 @@ impl Canvas {
         self.shape((x, y, x + w, y + h), |_| color, 1.0, |px, py| (round_distance(px, py, x + 0.5, y + 0.5, w - 1.0, h - 1.0, r)).abs() - 0.5);
     }
 
+    /// A checkbox with its top left corner at (`x`, `y`).
+    pub fn checkbox(&mut self, x: i32, y: i32, checked: bool) {
+        let (left, top, size) = (x as f32, y as f32, CHECKBOX as f32);
+        let (fill, edge) = if checked { (BLUE, INK) } else { (0xffffff, BORDER) };
+        self.round_rect(left, top, size, size, 2.5, edge, edge);
+        self.round_rect(left + 1.0, top + 1.0, size - 2.0, size - 2.0, 1.5, fill, fill);
+        if checked {
+            Pen { canvas: self, x: left, y: top, alpha: 1.0 }.line(&[(3.2, 6.7), (5.6, 9.1), (9.9, 4.2)], 1.9, 0xffffff);
+        }
+    }
+
     /// A slider `w` pixels wide with its left at `x`, at `part` of its way.
     pub fn slider(&mut self, x: i32, middle: i32, w: i32, part: f32, on: bool) {
         let (x, middle, w) = (x as f32, middle as f32, w as f32);
@@ -218,6 +229,8 @@ impl Canvas {
     }
 }
 
+/// The width and height of a checkbox.
+pub const CHECKBOX: i32 = 13;
 const KEY_PAD: i32 = 5;
 const KEY_GAP: i32 = 3;
 
@@ -303,6 +316,8 @@ pub enum Icon {
     AddPicture,
     Cover,
     Actual,
+    Move,
+    Done,
 }
 
 /// Draws on a square of 16 by 16 at (`x`, `y`).
@@ -460,6 +475,15 @@ pub fn icon(canvas: &mut Canvas, icon: Icon, x: i32, y: i32, on: bool) {
             p.square(1.8, 1.8, 7.6, BLUE_LIGHT, BLUE);
             p.line(&[(1.8, 9.4), (1.8, 1.8), (9.4, 1.8)], 2.0, INK);
         }
+        Icon::Move => {
+            p.line(&[(8.0, 3.0), (8.0, 13.0)], 1.5, INK);
+            p.line(&[(3.0, 8.0), (13.0, 8.0)], 1.5, INK);
+            for (dx, dy) in [(0.0, 1.0), (0.0, -1.0), (1.0, 0.0), (-1.0, 0.0)] {
+                let at = |along: f32, across: f32| (8.0 + dx * along + dy * across, 8.0 + dy * along + dx * across);
+                p.polygon(&[at(7.0, 0.0), at(4.4, 2.4), at(4.4, -2.4)], INK, INK);
+            }
+        }
+        Icon::Done => p.line(&[(3.0, 8.6), (6.6, 12.2), (13.0, 4.2)], 2.6, GREEN),
         Icon::More => p.line(&[(4.5, 6.5), (8.0, 10.0), (11.5, 6.5)], 1.7, INK),
     }
 }
@@ -503,7 +527,7 @@ mod tests {
     #[ignore]
     fn preview_icons() {
         use Icon::*;
-        let all = [Paint, Place, Select, Lasso, Grid, Undo, Redo, Group, Ungroup, Delete, Below, Above, Blocked, Help, More, Picture, AddPicture, Cover, Actual];
+        let all = [Paint, Place, Select, Lasso, Grid, Undo, Redo, Group, Ungroup, Delete, Below, Above, Blocked, Help, More, Picture, AddPicture, Cover, Actual, Move, Done];
         let mut c = Canvas::new(all.len() as i32 * 24 + 8, 60);
         c.gradient(0, 0, c.width, c.height, 0xe3efff, 0xc6dfff);
         for (i, &i2) in all.iter().enumerate() {

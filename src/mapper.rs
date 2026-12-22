@@ -31,7 +31,7 @@
 //   They show over the map with every tool, for the user to trace.
 // The keys are in `handle_key`.
 
-use crate::fog_image::Pixels;
+use crate::fog_image::{FogImage, Pixels};
 use crate::overlay::{self, Item, Outline, OutlineKind, Placed};
 use crate::palette;
 use crate::references::{self, Hold, Reference, References};
@@ -44,6 +44,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
 pub struct Layer {
@@ -74,7 +75,6 @@ const KEY_M: usize = 0x4d;
 const KEY_P: usize = 0x50;
 const KEY_R: usize = 0x52;
 const KEY_S: usize = 0x53;
-const KEY_V: usize = 0x56;
 const KEY_Y: usize = 0x59;
 const KEY_Z: usize = 0x5a;
 /// The lasso gets a point each time the mouse moves this many map pixels.
@@ -102,6 +102,8 @@ pub enum Tool {
     Place,
     Select,
     Lasso,
+    /// Moves and resizes the reference images, until the user is done or
+    /// chooses one of the others. The images' panel starts it.
     Reference,
 }
 
@@ -109,6 +111,8 @@ const TOOLS: [Tool; 5] = [Tool::Paint, Tool::Place, Tool::Select, Tool::Lasso, T
 
 /// The tool, as its place in TOOLS.
 static TOOL: AtomicUsize = AtomicUsize::new(0);
+/// The tool to go back to from Reference, as its place in TOOLS.
+static TOOL_BEFORE: AtomicUsize = AtomicUsize::new(0);
 /// Sprites go on the grid. Shift does the opposite while it is held.
 static SNAP: AtomicBool = AtomicBool::new(false);
 /// The open map's note has the tag.
@@ -317,6 +321,9 @@ pub fn set_tool(tool: Tool) {
     if before == tool {
         return;
     }
+    if tool == Tool::Reference {
+        TOOL_BEFORE.store(TOOLS.iter().position(|&t| t == before).unwrap_or(0), Relaxed);
+    }
     with(|m| {
         if tool == Tool::Paint || tool == Tool::Reference {
             m.selected.clear();
@@ -334,7 +341,7 @@ pub fn set_tool(tool: Tool) {
         unsafe { SendMessageW(frame, WM_COMMAND, EDITOR_MAP_MODE, 0) };
         SENDING.store(false, Relaxed);
     }
-    if tool != Tool::Paint && overlay::shown() == (false, false) {
+    if !matches!(tool, Tool::Paint | Tool::Reference) && overlay::shown() == (false, false) {
         // With both layers hidden, placing would show nothing.
         overlay::show(true, true);
     }
@@ -428,34 +435,78 @@ pub fn group(join: bool) {
 }
 
 pub fn delete() {
-    with(|m| if tool() == Tool::Reference { m.remove_reference() } else { m.delete() });
+    if tool() != Tool::Reference {
+        return with(|m| m.delete());
+    }
+    if let Some(index) = with(|m| m.references().selected) {
+        remove_reference(index);
+    }
+}
+
+/// Goes back to the tool from before the Reference tool.
+pub fn stop_moving_references() {
+    if tool() == Tool::Reference {
+        set_tool(TOOLS[TOOL_BEFORE.load(Relaxed)]);
+    }
+}
+
+/// The file names and images of the map's reference images, and the place of
+/// the selected one.
+pub fn reference_images() -> (Vec<(String, Option<Arc<FogImage>>)>, Option<usize>) {
+    with(|m| {
+        let references = m.references();
+        (references.list.iter().map(|r| (r.file.clone(), r.image.clone())).collect(), references.selected)
+    })
+}
+
+pub fn choose_reference(index: usize) {
+    with(|m| {
+        m.repaint_reference();
+        m.references().selected = Some(index);
+        m.repaint_reference();
+    });
+}
+
+/// Takes the reference image at `index` off the map.
+pub fn remove_reference(index: usize) {
+    let left = with(|m| {
+        m.remove_reference(index);
+        m.references().list.len()
+    });
+    if left == 0 {
+        stop_moving_references();
+    }
 }
 
 pub fn toggle_references() {
-    with(|m| {
-        let shown = m.references().shown;
-        m.show_references(!shown);
+    let shown = with(|m| {
+        let shown = !m.references().shown;
+        m.show_references(shown);
+        shown
     });
-    crate::strip::update(false);
+    if !shown {
+        stop_moving_references();
+    }
 }
 
 /// Has the user choose a picture, and adds it to the map as a reference.
-pub unsafe fn add_reference() {
+/// False when that did not happen.
+pub unsafe fn add_reference() -> bool {
     let frame = FRAME.load(Relaxed) as HWND;
-    let Some(path) = choose_picture(frame) else { return };
+    let Some(path) = choose_picture(frame) else { return false };
     let reference = match references::import(&path) {
         Ok(reference) => reference,
         Err(error) => {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             message_box(&format!("\"{name}\" could not be added.\n\n{error}"), MB_ICONWARNING);
-            return;
+            return false;
         }
     };
     let (_, _, width, height) = reference.rect();
     with(|m| m.add_reference(reference));
-    set_tool(Tool::Reference);
     show_top_left(width, height);
     overlay::redraw();
+    true
 }
 
 /// The file the user chooses in the usual dialog.
@@ -515,10 +566,8 @@ pub fn match_reference() {
 /// true when the user starts to change it.
 pub fn set_reference_opacity(percent: u8, first: bool) {
     with(|m| {
+        m.show_references(true);
         let references = m.references();
-        if references.selected.is_none() {
-            return;
-        }
         if first {
             references.change();
         }
@@ -743,18 +792,6 @@ unsafe fn selection_menu(hwnd: HWND, at: POINT) {
     }
 }
 
-/// The menu of a right click with the Reference tool.
-unsafe fn reference_menu(hwnd: HWND, at: POINT) {
-    let one = with(|m| m.references().selected.is_some());
-    match popup_menu(hwnd, at, &[("Add image...", true), ("", false), ("1:1 from the top left corner", one), ("Cover map", one), ("Remove\tDel", one)], None) {
-        Some(0) => add_reference(),
-        Some(2) => match_reference(),
-        Some(3) => cover_reference(),
-        Some(4) => delete(),
-        _ => {}
-    }
-}
-
 fn select_all() {
     if tool() != Tool::Lasso {
         set_tool(Tool::Select);
@@ -792,22 +829,26 @@ unsafe fn handle_key(msg: &MSG) -> bool {
         return false;
     }
     let (ctrl, shift) = (key_down(VK_CONTROL), key_down(VK_SHIFT));
+    let repeated = msg.lparam & (1 << 30) != 0;
     match key {
+        // Held down, these would flicker.
+        KEY_B | KEY_R if repeated && !ctrl => {}
         KEY_M if !ctrl => set_tool(Tool::Paint),
         KEY_P if !ctrl => set_tool(Tool::Place),
         KEY_S if !ctrl => set_tool(Tool::Select),
         KEY_L if !ctrl => set_tool(Tool::Lasso),
-        KEY_R if !ctrl => set_tool(Tool::Reference),
+        KEY_R if !ctrl => crate::strip::press_reference(),
         KEY_B if !ctrl => overlay::toggle_blocked(),
-        KEY_V if !ctrl => toggle_references(),
         // The rest is the editor's while it paints.
         _ if !mode() => return false,
         VK_DELETE | VK_BACK => delete(),
         KEY_Z if ctrl => undo(!shift),
         KEY_Y if ctrl => undo(false),
+        KEY_G if repeated => {}
         KEY_G if ctrl => group(!shift),
         KEY_G => toggle_snap(),
         KEY_A if ctrl => select_all(),
+        VK_ESCAPE | VK_RETURN if tool() == Tool::Reference => stop_moving_references(),
         VK_ESCAPE => {
             if !with(|m| m.deselect()) {
                 set_tool(Tool::Select);
@@ -878,18 +919,8 @@ unsafe fn on_view_message(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) ->
             SetCursor(LoadCursorW(core::ptr::null_mut(), cursor as *const u16));
             Some(1)
         }
-        WM_RBUTTONDOWN if mode() && tool() == Tool::Reference => {
-            SetFocus(hwnd);
-            let point = to_map(hwnd, view, lparam)?;
-            with(|m| m.select_reference(point));
-            Some(0)
-        }
-        WM_RBUTTONUP if mode() && tool() == Tool::Reference => {
-            let mut at = POINT { x: lparam as i16 as i32, y: (lparam >> 16) as i16 as i32 };
-            ClientToScreen(hwnd, &mut at);
-            reference_menu(hwnd, at);
-            Some(0)
-        }
+        // The editor would copy a tile of the map.
+        WM_RBUTTONDOWN | WM_RBUTTONUP if mode() && tool() == Tool::Reference => Some(0),
         // The editor copies a tile of the map, which is from the map's tileset.
         WM_RBUTTONDOWN if mode() && !selects && other_tileset() => {
             use_tileset(0);
@@ -1029,9 +1060,7 @@ impl Mapper {
 
     /// Changes the selected reference image as one step of undo.
     fn change_reference(&mut self, change: impl FnOnce(&mut Reference)) {
-        if self.references().selected.is_none() {
-            return;
-        }
+        self.show_references(true);
         self.nudging = false;
         self.repaint_reference();
         let references = self.references();
@@ -1056,14 +1085,13 @@ impl Mapper {
         self.save_references();
     }
 
-    fn remove_reference(&mut self) {
+    fn remove_reference(&mut self, index: usize) {
         self.drag = None;
         self.nudging = false;
         let references = self.references();
-        let Some(index) = references.selected.filter(|&i| i < references.list.len()) else {
-            unsafe { MessageBeep(MB_ICONWARNING) };
+        if index >= references.list.len() {
             return;
-        };
+        }
         references.change();
         references.list.remove(index);
         references.selected = references.list.len().checked_sub(1);
@@ -1106,11 +1134,11 @@ impl Mapper {
     /// Selects the reference image at `point`. Returns what the mouse has of
     /// it.
     fn select_reference(&mut self, point: (i32, i32)) -> Option<Hold> {
-        let hit = self.references().hit(point, reach());
+        let (index, hold) = self.references().hit(point, reach())?;
         self.repaint_reference();
-        self.references().selected = hit.map(|h| h.0);
+        self.references().selected = Some(index);
         self.repaint_reference();
-        hit.map(|h| h.1)
+        Some(hold)
     }
 
     fn press_reference(&mut self, point: (i32, i32)) -> bool {
@@ -1296,6 +1324,9 @@ impl Mapper {
             self.hovered = None;
             self.drag = None;
             self.nudging = false;
+            if tool() == Tool::Reference {
+                TOOL.store(TOOL_BEFORE.load(Relaxed), Relaxed);
+            }
         }
         self.ghost = None;
         self.shown = shown;

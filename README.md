@@ -42,7 +42,7 @@ The first row has the tools and commands. The second row says what the mouse and
 2. Click the map. The tiles go where the mouse is, and follow it until you release the button.
 3. Save the project.
 
-What one click places is an object. Five tools share the map view:
+What one click places is an object. Four tools share the map view:
 
 | Tool | Key | A click on the map |
 |------|-----|--------------------|
@@ -50,7 +50,6 @@ What one click places is an object. Five tools share the map view:
 | Place | P | places the tiles selected in the palette |
 | Select | S | selects the object under the mouse; drag to move it, or drag from empty ground to select with a rectangle |
 | Lasso | L | drag to draw a line around the objects to select |
-| Reference | R | moves and resizes [reference images](#trace-an-image) |
 
 Choosing one of the editor's own modes or drawing tools goes back to Paint map. Selecting tiles in the palette goes from Select or Lasso to Place.
 
@@ -68,7 +67,7 @@ Choosing one of the editor's own modes or drawing tools goes back to Paint map. 
 | G | turns Snap on or off |
 | Shift while placing or dragging | puts the tiles on the grid, or off it when Snap is on |
 | B | shows or hides the blocked cells |
-| V | shows or hides the reference images |
+| R | shows or hides the [reference image](#trace-an-image) |
 
 A blue outline shows what a click would select, and an orange frame goes around a group.
 
@@ -100,11 +99,11 @@ Saving a map whose objects changed replaces these blocks and images. It also rep
 
 A reference image shows over the map with every tool. Only the editor shows it. It is never in the map, the parallax or the packed game.
 
-1. Choose **Reference** and click **Add image...**. It takes PNG, JPEG, BMP, GIF and TIFF. The image goes to the map's top left corner at its own size, where the game shows a parallax.
+1. Click the arrow beside **Reference**, on the bar, then **Add image...**. It takes PNG, JPEG, BMP, GIF and TIFF. The image goes to the map's top left corner at its own size, where the game shows a parallax.
 2. To cover a map of another size, click **Cover map**. The image keeps its shape, so some of it can be outside the map.
 3. Set its **Opacity**.
 
-Drag the image to move it, or a corner to resize it. **1:1** puts it back at the top left corner at its own size.
+**Reference**, or the R key, shows and hides the image. **Move or resize**, in the same panel, lets you drag the image or one of its corners, until you press Esc or click **Done**. **Original size** puts it back at the top left corner at its own size.
 
 A map can have more than one image. Each map remembers its own, in the project's `.references` folder, which holds copies. The dot keeps the folder out of what **Compress Game Data** packs.
 

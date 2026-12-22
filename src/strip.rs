@@ -40,15 +40,15 @@ pub enum Command {
     Below,
     Above,
     Blocked,
+    /// Shows or hides the reference images.
+    Reference,
+    /// Opens their panel.
+    ReferencePanel,
+    /// Stops moving them.
+    Done,
     Help,
     More,
     Tileset,
-    ShowReferences,
-    AddReference,
-    MatchReference,
-    CoverReference,
-    /// The slider for a reference image's opacity.
-    Opacity,
 }
 
 struct Item {
@@ -66,16 +66,22 @@ const fn item(command: Command, icon: Icon, label: &'static str, level: i32, tip
 }
 
 /// The groups of buttons from left to right. The last one goes at the right
-/// end.
-const GROUPS: [&[Item]; 6] = [
+/// end. A button's place counts from the first group on, with the buttons
+/// that do not show.
+const GROUPS: [&[Item]; 7] = [
     &[
         item(Command::Tool(Tool::Paint), Icon::Paint, "Paint map", 2, "Paint map (M)\nThe editor's own tools: tiles on the grid, events and regions."),
         item(Command::Tool(Tool::Place), Icon::Place, "Place", 2, "Place (P)\nPuts the tiles selected in the palette anywhere on the map, as one object."),
         item(Command::Tool(Tool::Select), Icon::Select, "Select", 2, "Select (S)\nClick an object to select it and drag to move it.\nDrag from empty ground to select with a rectangle."),
         item(Command::Tool(Tool::Lasso), Icon::Lasso, "Lasso", 2, "Lasso (L)\nDraw a line around the objects to select."),
-        item(Command::Tool(Tool::Reference), Icon::Picture, "Reference", 2, "Reference (R)\nLays an image over the map to trace.\nOnly the editor shows it, never the game."),
     ],
-    &[item(Command::Snap, Icon::Grid, "Snap", 1, "Snap to grid (G)\nObjects you place or move line up with the map's grid.\nHold Shift to do the opposite.")],
+    &[
+        item(Command::Below, Icon::Below, "Below", 1, "Layers below the player (F2)"),
+        item(Command::Above, Icon::Above, "Above", 1, "Layers above the player (F3)\nTiles with the star in the tileset go there."),
+        item(Command::Blocked, Icon::Blocked, "Blocked", 1, "Blocked cells (B)\nThe cells the objects block in game, by the X in the tileset."),
+        item(Command::Reference, Icon::Picture, "Reference", 1, "Reference image (R)\nOnly the editor shows it, never the game."),
+    ],
+    &[item(Command::Snap, Icon::Grid, "Snap", 1, "Snap to grid (G)\nWhat you place or move lines up with the map's grid.\nHold Shift to do the opposite.")],
     &[
         item(Command::Undo, Icon::Undo, "Undo", -1, "Undo (Ctrl+Z)\nTakes back the last change to the objects."),
         item(Command::Redo, Icon::Redo, "Redo", -1, "Redo (Ctrl+Y)"),
@@ -85,44 +91,64 @@ const GROUPS: [&[Item]; 6] = [
         item(Command::Ungroup, Icon::Ungroup, "Ungroup", 0, "Ungroup (Ctrl+Shift+G)\nMakes the selected group separate objects again."),
         item(Command::Delete, Icon::Delete, "Delete", 0, "Delete (Del)\nRemoves the selected objects."),
     ],
-    &[
-        item(Command::Below, Icon::Below, "Below", 1, "Show layers below the player (F2)"),
-        item(Command::Above, Icon::Above, "Above", 1, "Show layers above the player (F3)\nTiles with the star in the tileset go there."),
-        item(Command::Blocked, Icon::Blocked, "Blocked", 1, "Show blocked cells (B)\nThe cells the objects block in game, by the X in the tileset."),
-        item(Command::ShowReferences, Icon::Picture, "Reference", 1, "Show the reference image (V)"),
-    ],
+    &[item(Command::Done, Icon::Done, "Done", 2, "Done (Esc)\nBack to the tool from before.")],
     &[
         item(Command::Help, Icon::Help, "Help", 1, "How to use the parallax mapper"),
         item(Command::More, Icon::More, "", -1, "More"),
     ],
 ];
-/// The group with the tools, and the one about what shows.
 const TOOLS: usize = 0;
-const SHOW: usize = 4;
+const SHOW: usize = 1;
+const SNAP: usize = 2;
+const UNDO: usize = 3;
+const EDIT: usize = 4;
+const DONE: usize = 5;
+const END: usize = GROUPS.len() - 1;
 const SHOW_LABEL: &str = "Show";
-/// The list that chooses the tileset, after the group SHOW: its label, its
-/// tooltip, its widest text at each level, and its place among the buttons
-/// for HOVER and PRESSED.
+/// The list that chooses the tileset, after the group EDIT: its label, its
+/// tooltip, its widest text at each level, and its place among the buttons.
 const TILESET_LABEL: &str = "Tiles from";
 const TILESET_TIP: &str = "Tileset for new objects\nThe palette shows its tiles until you go back to Paint map.\nThe map keeps its own tileset.";
 const TILESET_TEXT: [i32; 4] = [200, 170, 110, 60];
 const TILESET: i32 = 1000;
-/// What takes the tileset list's place with the Reference tool: these
-/// buttons, then the opacity of the image. EXTRA is the first button's place
-/// for HOVER and PRESSED.
-const REFERENCE_ITEMS: [Item; 3] = [
-    item(Command::AddReference, Icon::AddPicture, "Add image...", 2, "Add a reference image\nPNG, JPEG, BMP, GIF or TIFF. The project keeps a copy, which does not go into the game."),
-    item(Command::MatchReference, Icon::Actual, "1:1", 1, "Original size, from the map's top left corner\nThe size and place of a new image."),
-    item(Command::CoverReference, Icon::Cover, "Cover map", 1, "Resize the image to cover the map\nIt keeps its shape, so some of it can be outside the map."),
-];
-const EXTRA: i32 = 2000;
-const OPACITY: i32 = 3000;
-const OPACITY_LABEL: &str = "Opacity";
-const OPACITY_TIP: &str = "Opacity of the reference image";
-const SLIDER_W: [i32; 4] = [120, 110, 90, 60];
+/// The arrow at the right end of the Reference button, which opens the
+/// panel: its width, its tooltip and its place among the buttons.
+const ARROW_W: i32 = 17;
+const ARROW_TIP: &str = "Add an image, or change its opacity, size and position";
+const ARROW: i32 = 1001;
+const CHECKBOX_PAD: i32 = 6;
+
+/// What the bar has besides the tools and what shows.
+#[derive(Clone, PartialEq)]
+enum Context {
+    /// The editor's own tools have their buttons on its toolbar.
+    Paint,
+    /// The commands for objects, and the tileset list with this text.
+    Objects(String),
+    /// The user moves the reference images.
+    Reference,
+}
+
+impl Context {
+    fn has(&self, group: usize) -> bool {
+        match group {
+            SNAP | UNDO => *self != Context::Paint,
+            EDIT => matches!(self, Context::Objects(_)),
+            DONE => *self == Context::Reference,
+            _ => true,
+        }
+    }
+}
+
+/// True for what is on or off by itself. It has a checkbox, unlike the tools,
+/// of which one is always on.
+fn is_switch(command: Command) -> bool {
+    matches!(command, Command::Below | Command::Above | Command::Blocked | Command::Reference | Command::Snap)
+}
 
 struct Button {
     item: &'static Item,
+    place: i32,
     x: i32,
     w: i32,
     labeled: bool,
@@ -136,24 +162,37 @@ struct Layout {
     tileset_label: Option<i32>,
     /// The tileset list: its left, its width and its text.
     tileset: Option<(i32, i32, String)>,
-    /// REFERENCE_ITEMS, where OPACITY_LABEL goes, and the slider's left and
-    /// width.
-    extras: Vec<Button>,
-    opacity_label: Option<i32>,
-    slider: Option<(i32, i32)>,
+    /// The left of the arrow on the Reference button.
+    arrow: i32,
 }
 
-/// What follows the group SHOW.
-#[derive(Clone, PartialEq)]
-enum After {
-    Nothing,
-    /// The tileset list, with this text.
-    Tileset(String),
-    Reference,
+impl Layout {
+    fn button(&self, place: i32) -> Option<&Button> {
+        self.buttons.iter().find(|b| b.place == place)
+    }
+
+    /// What is at `x`, as its place among the buttons, or -1.
+    fn at(&self, x: i32) -> i32 {
+        if (self.arrow..self.arrow + ARROW_W).contains(&x) {
+            return ARROW;
+        }
+        if self.tileset.as_ref().is_some_and(|(left, w, _)| (*left..left + w).contains(&x)) {
+            return TILESET;
+        }
+        self.buttons.iter().find(|b| (b.x..b.x + b.w).contains(&x)).map_or(-1, |b| b.place)
+    }
+
+    fn command(&self, place: i32) -> Option<Command> {
+        match place {
+            TILESET => Some(Command::Tileset),
+            ARROW => Some(Command::ReferencePanel),
+            _ => self.button(place).map(|b| b.item.command),
+        }
+    }
 }
 
 /// `text`, cut to fit in `width` pixels.
-fn fit(text: &str, width: i32, text_width: impl Fn(&str) -> i32) -> String {
+pub fn fit(text: &str, width: i32, text_width: impl Fn(&str) -> i32) -> String {
     if text_width(text) <= width {
         return text.to_string();
     }
@@ -167,24 +206,34 @@ fn fit(text: &str, width: i32, text_width: impl Fn(&str) -> i32) -> String {
     String::new()
 }
 
-/// Places the buttons in `width` pixels, with `after` after the group SHOW.
-/// When they do not fit, labels go away in steps, from level
-/// 0 to 3.
-fn layout(width: i32, after: &After, text_width: impl Fn(&str) -> i32) -> Layout {
-    let empty = || Layout { buttons: Vec::new(), lines: Vec::new(), show_label: None, tileset_label: None, tileset: None, extras: Vec::new(), opacity_label: None, slider: None };
+/// Places the buttons that `context` has in `width` pixels. When they do not
+/// fit, labels go away in steps, from level 0 to 3.
+fn layout(width: i32, context: &Context, text_width: impl Fn(&str) -> i32) -> Layout {
+    let empty = || Layout { buttons: Vec::new(), lines: Vec::new(), show_label: None, tileset_label: None, tileset: None, arrow: 0 };
     let mut result = empty();
     for level in 0..=3 {
-        let button_width = |item: &Item| match item.level >= level {
-            true => ICON_PAD + ICON + 4 + text_width(item.label) + 7,
-            false => ICON_PAD * 2 + ICON,
+        let button_width = |item: &Item| {
+            let arrow = if item.command == Command::Reference { ARROW_W } else { 0 };
+            arrow
+                + match item.level >= level {
+                    true if is_switch(item.command) => CHECKBOX_PAD + ui::CHECKBOX + 5 + text_width(item.label) + 7,
+                    true => ICON_PAD + ICON + 4 + text_width(item.label) + 7,
+                    false => ICON_PAD * 2 + ICON,
+                }
         };
         let mut l = empty();
         let mut x = MARGIN;
+        let mut place = 0;
         for (g, group) in GROUPS.iter().enumerate() {
-            let total: i32 = group.iter().map(button_width).sum();
-            if g == GROUPS.len() - 1 {
+            let first = place;
+            place += group.len() as i32;
+            if !context.has(g) {
+                continue;
+            }
+            if g == END {
                 // At the right end, if that is not over the other buttons.
-                x = x.max(width - MARGIN - total);
+                let total: i32 = group.iter().map(button_width).sum();
+                x = (x + GAP).max(width - MARGIN - total);
             } else if g > 0 {
                 l.lines.push(x + GAP);
                 x += 2 * GAP + 2;
@@ -193,28 +242,18 @@ fn layout(width: i32, after: &After, text_width: impl Fn(&str) -> i32) -> Layout
                 l.show_label = Some(x + 2);
                 x += text_width(SHOW_LABEL) + 7;
             }
-            for item in group.iter() {
+            for (item, place) in group.iter().zip(first..) {
                 let w = button_width(item);
-                l.buttons.push(Button { item, x, w, labeled: item.level >= level });
+                l.buttons.push(Button { item, place, x, w, labeled: item.level >= level });
                 x += w;
-            }
-            if let (SHOW, After::Reference) = (g, after) {
-                l.lines.push(x + GAP);
-                x += 2 * GAP + 2;
-                for item in &REFERENCE_ITEMS {
-                    let w = button_width(item);
-                    l.extras.push(Button { item, x, w, labeled: item.level >= level });
-                    x += w;
+                if item.command == Command::Reference {
+                    l.arrow = x - ARROW_W;
                 }
-                x += 6;
-                if level <= 1 {
-                    l.opacity_label = Some(x);
-                    x += text_width(OPACITY_LABEL) + 8;
-                }
-                l.slider = Some((x, SLIDER_W[level as usize]));
-                x += SLIDER_W[level as usize] + 8 + text_width("100%");
             }
-            if let (SHOW, After::Tileset(name)) = (g, after) {
+            if let (EDIT, Context::Objects(name)) = (g, context) {
+                if name.is_empty() {
+                    continue;
+                }
                 l.lines.push(x + GAP);
                 x += 2 * GAP + 2;
                 if level <= 1 {
@@ -226,7 +265,6 @@ fn layout(width: i32, after: &After, text_width: impl Fn(&str) -> i32) -> Layout
                 l.tileset = Some((x, w, text));
                 x += w;
             }
-            x += if g == GROUPS.len() - 2 { GAP } else { 0 };
         }
         let fits = x <= width - MARGIN;
         result = l;
@@ -243,10 +281,7 @@ fn enabled(command: Command, s: &Status) -> bool {
         Command::Redo => s.can_redo,
         Command::Group => s.can_group(),
         Command::Ungroup => s.groups > 0,
-        Command::Delete => s.selected > 0 || (s.tool == Tool::Reference && s.reference_opacity.is_some()),
-        Command::ShowReferences => s.references > 0,
-        Command::MatchReference | Command::CoverReference | Command::Opacity => s.reference_opacity.is_some(),
-        Command::Snap => s.tool != Tool::Paint,
+        Command::Delete => s.selected > 0,
         _ => true,
     }
 }
@@ -258,17 +293,16 @@ fn checked(command: Command, s: &Status) -> bool {
         Command::Below => s.shown.0,
         Command::Above => s.shown.1,
         Command::Blocked => s.blocked,
-        Command::ShowReferences => s.references_shown,
+        Command::Reference => s.references_shown,
         _ => false,
     }
 }
 
-fn after(s: &Status) -> After {
+fn context(s: &Status) -> Context {
     match s.tool {
-        Tool::Paint => After::Nothing,
-        Tool::Reference => After::Reference,
-        _ if s.tileset.is_empty() => After::Nothing,
-        _ => After::Tileset(s.tileset.clone()),
+        Tool::Paint => Context::Paint,
+        Tool::Reference => Context::Reference,
+        _ => Context::Objects(s.tileset.clone()),
     }
 }
 
@@ -279,12 +313,8 @@ fn objects(n: usize) -> String {
 /// What is going on, and what the user can do now. Text in brackets is keys.
 fn hint(s: &Status) -> (String, Vec<&'static str>) {
     if s.tool == Tool::Reference {
-        let hints = match (s.references, s.reference_opacity) {
-            (0, _) => vec!["Add image puts a picture over the map to trace", "Only the editor shows it, never the game"],
-            (_, None) => vec!["Click an image to move or resize it"],
-            _ => vec!["Drag to move, or a corner to resize", if s.snap { "[Shift] off the grid" } else { "[Shift] on the grid" }, "[Del] remove", "[V] show or hide it with any tool"],
-        };
-        return ("Reference image".into(), hints);
+        let hints = vec!["Drag to move, or a corner to resize", if s.snap { "[Shift] off the grid" } else { "[Shift] on the grid" }, "[Arrows] move 1 pixel", "[Del] remove", "[Esc] done"];
+        return ("Moving the reference image".into(), hints);
     }
     if let Some((x, y)) = s.moving {
         return (format!("Moving {} to {x}, {y}", objects(s.selected)), vec![if s.snap { "[Shift] off the grid" } else { "[Shift] on the grid" }]);
@@ -293,7 +323,7 @@ fn hint(s: &Status) -> (String, Vec<&'static str>) {
         return (format!("{} selected", objects(s.selected)), vec!["Release the button to finish"]);
     }
     if s.tool == Tool::Paint {
-        return ("Painting the map".into(), vec!["The editor's own tools work as always", "Choose Place to put tiles anywhere, off the grid"]);
+        return ("Painting the map".into(), vec!["Choose Place to put tiles anywhere, off the grid"]);
     }
     if s.leaving_out {
         return ("Leaving tiles out".into(), vec!["In the palette, click or drag over the selected tiles you don't want", "Click one again to put it back"]);
@@ -339,7 +369,7 @@ fn render(width: i32, s: &Status, hover: Option<Command>, pressed: Option<Comman
     c.fill(0, ROW - 1, width, 1, ui::LINE);
     c.fill(0, ROW, width, HINT_ROW - 1, 0xf7faff);
     c.fill(0, HEIGHT - 1, width, 1, ui::LINE);
-    let l = layout(width, &after(s), |t| c.text_width(t, Font::Normal));
+    let l = layout(width, &context(s), |t| c.text_width(t, Font::Normal));
     for &x in &l.lines {
         c.fill(x, 7, 1, 18, 0x8fb0dc);
         c.fill(x + 1, 7, 1, 18, 0xffffff);
@@ -369,29 +399,20 @@ fn render(width: i32, s: &Status, hover: Option<Command>, pressed: Option<Comman
     let (x, w) = (first.x as f32 - 1.0, (last.x + last.w - first.x) as f32 + 2.0);
     c.round_rect(x, BUTTON_TOP as f32 - 1.0, w, BUTTON_H as f32 + 2.0, 4.0, 0xffffff, 0xe6effb);
     c.round_frame(x, BUTTON_TOP as f32 - 1.0, w, BUTTON_H as f32 + 2.0, 4.0, 0x9db9de);
-    if let Some(x) = l.opacity_label {
-        c.text(x, BUTTON_TOP + BUTTON_H / 2, OPACITY_LABEL, Font::Normal, ui::TEXT_SOFT);
-    }
-    if let Some((x, w)) = l.slider {
-        let percent = s.reference_opacity.unwrap_or(50);
-        let (low, high) = (*crate::references::OPACITY.start() as f32, *crate::references::OPACITY.end() as f32);
-        let on = s.reference_opacity.is_some();
-        c.slider(x, BUTTON_TOP + BUTTON_H / 2, w, (percent as f32 - low) / (high - low), on);
-        if on {
-            c.text(x + w + 7, BUTTON_TOP + BUTTON_H / 2, &format!("{percent}%"), Font::Normal, ui::TEXT);
-        }
-    }
-    for b in l.buttons.iter().chain(&l.extras) {
+    for b in &l.buttons {
         let command = b.item.command;
         let on = enabled(command, s);
-        let down = pressed == Some(command) && hover == Some(command);
+        let checkbox = b.labeled && is_switch(command);
+        let over = hover == Some(command);
+        // The arrow is part of the button's frame.
+        let over_arrow = command == Command::Reference && hover == Some(Command::ReferencePanel);
         let look = if !on {
             None
-        } else if down {
+        } else if over && pressed == Some(command) {
             Some((0xf9a94a, 0xfdc57f, 0xb06f27))
-        } else if checked(command, s) {
-            Some(if hover == Some(command) { (0xffdca6, 0xfcbf6a, 0xc58b46) } else { (0xfed498, 0xfdb354, 0xc58b46) })
-        } else if hover == Some(command) && pressed.is_none() {
+        } else if checked(command, s) && !checkbox {
+            Some(if over || over_arrow { (0xffdca6, 0xfcbf6a, 0xc58b46) } else { (0xfed498, 0xfdb354, 0xc58b46) })
+        } else if (over || over_arrow) && pressed.is_none() {
             Some((0xfff4dc, 0xffe3ab, 0xdcb679))
         } else {
             None
@@ -400,12 +421,22 @@ fn render(width: i32, s: &Status, hover: Option<Command>, pressed: Option<Comman
             let (x, w) = (b.x as f32, b.w as f32);
             c.round_rect(x, BUTTON_TOP as f32, w, BUTTON_H as f32, 3.0, top, bottom);
             c.round_frame(x, BUTTON_TOP as f32, w, BUTTON_H as f32, 3.0, edge);
+            if command == Command::Reference {
+                c.fill(l.arrow, BUTTON_TOP + 1, 1, BUTTON_H - 2, edge);
+            }
         }
-        ui::icon(&mut c, b.item.icon, b.x + ICON_PAD, BUTTON_TOP + (BUTTON_H - ICON) / 2, on);
+        let text_x = if checkbox {
+            c.checkbox(b.x + CHECKBOX_PAD, BUTTON_TOP + (BUTTON_H - ui::CHECKBOX) / 2, checked(command, s));
+            b.x + CHECKBOX_PAD + ui::CHECKBOX + 5
+        } else {
+            ui::icon(&mut c, b.item.icon, b.x + ICON_PAD, BUTTON_TOP + (BUTTON_H - ICON) / 2, on);
+            b.x + ICON_PAD + ICON + 4
+        };
         if b.labeled {
-            c.text(b.x + ICON_PAD + ICON + 4, BUTTON_TOP + BUTTON_H / 2, b.item.label, Font::Normal, if on { ui::TEXT } else { ui::TEXT_OFF });
+            c.text(text_x, BUTTON_TOP + BUTTON_H / 2, b.item.label, Font::Normal, if on { ui::TEXT } else { ui::TEXT_OFF });
         }
     }
+    ui::icon(&mut c, Icon::More, l.arrow, BUTTON_TOP + (BUTTON_H - ICON) / 2, true);
     let middle = ROW + HINT_ROW / 2 - 1;
     let end = width - MARGIN - 2;
     let (title, hints) = hint(s);
@@ -426,8 +457,7 @@ static TIPS: AtomicUsize = AtomicUsize::new(0);
 /// The bar shows.
 static SHOWN: AtomicBool = AtomicBool::new(false);
 static TRACKING: AtomicBool = AtomicBool::new(false);
-/// The buttons under the mouse and held down, as places in the layout, or
-/// -1.
+/// The places of the buttons under the mouse and held down, or -1.
 static HOVER: AtomicI32 = AtomicI32::new(-1);
 static PRESSED: AtomicI32 = AtomicI32::new(-1);
 
@@ -516,7 +546,7 @@ pub fn update(force: bool) {
     }
     let status = mapper::status();
     let before = LAST.with(|last| last.borrow_mut().replace(status.clone()));
-    if before.as_ref().map(after) != Some(after(&status)) {
+    if before.as_ref().map(context) != Some(context(&status)) {
         unsafe { place_tips(window) };
     }
     let changed = before != Some(status);
@@ -541,7 +571,7 @@ fn inner_width(hwnd: HWND) -> i32 {
 
 fn current_layout(hwnd: HWND) -> Layout {
     let c = Canvas::new(1, 1);
-    layout(inner_width(hwnd), &after(&mapper::status()), |t| c.text_width(t, Font::Normal))
+    layout(inner_width(hwnd), &context(&mapper::status()), |t| c.text_width(t, Font::Normal))
 }
 
 /// `inner` with the top and the sides of the frame around it.
@@ -560,27 +590,22 @@ fn button_at(hwnd: HWND, lparam: isize) -> i32 {
     if !(BUTTON_TOP..BUTTON_TOP + BUTTON_H).contains(&y) {
         return -1;
     }
-    let l = current_layout(hwnd);
-    if l.tileset.as_ref().is_some_and(|(left, w, _)| (*left..left + w).contains(&x)) {
-        return TILESET;
-    }
-    if l.slider.is_some_and(|(left, w)| (left..left + w).contains(&x)) {
-        return OPACITY;
-    }
-    if let Some(i) = l.extras.iter().position(|b| (b.x..b.x + b.w).contains(&x)) {
-        return EXTRA + i as i32;
-    }
-    l.buttons.iter().position(|b| (b.x..b.x + b.w).contains(&x)).map_or(-1, |i| i as i32)
+    current_layout(hwnd).at(x)
 }
 
-/// The opacity in percent that the slider has with the mouse where `lparam`
-/// says.
-fn opacity_at(hwnd: HWND, lparam: isize) -> Option<u8> {
-    let (left, w) = current_layout(hwnd).slider?;
-    let part = ((lparam as i16 as i32 - FRAME - left - 6) as f32 / (w - 12) as f32).clamp(0.0, 1.0);
-    let (low, high) = (*crate::references::OPACITY.start() as f32, *crate::references::OPACITY.end() as f32);
-    // In steps of 5, which are easy to find again.
-    Some(((low + (high - low) * part) / 5.0).round() as u8 * 5)
+/// Opens the panel for the reference images under their button.
+pub unsafe fn open_reference_panel() {
+    let hwnd = WINDOW.load(Relaxed) as HWND;
+    let l = current_layout(hwnd);
+    let Some(b) = l.buttons.iter().find(|b| b.item.command == Command::Reference) else { return };
+    crate::reference_panel::open(GetAncestor(hwnd, GA_ROOT), corner(hwnd, b.x));
+}
+
+/// Where what opens under the button at `x` goes on the screen.
+unsafe fn corner(hwnd: HWND, x: i32) -> POINT {
+    let mut corner = POINT { x: x + FRAME, y: BUTTON_TOP + BUTTON_H + FRAME };
+    ClientToScreen(hwnd, &mut corner);
+    corner
 }
 
 unsafe fn handle(hwnd: HWND, msg: u32, lparam: isize) -> Option<isize> {
@@ -594,12 +619,7 @@ unsafe fn handle(hwnd: HWND, msg: u32, lparam: isize) -> Option<isize> {
             let mut ps: PAINTSTRUCT = core::mem::zeroed();
             let dc = BeginPaint(hwnd, &mut ps);
             let l = current_layout(hwnd);
-            let command = |state: &AtomicI32| match state.load(Relaxed) {
-                TILESET => Some(Command::Tileset),
-                OPACITY => Some(Command::Opacity),
-                i if i >= EXTRA => l.extras.get((i - EXTRA) as usize).map(|b| b.item.command),
-                i => l.buttons.get(i as usize).map(|b| b.item.command),
-            };
+            let command = |state: &AtomicI32| l.command(state.load(Relaxed));
             framed(&render(inner_width(hwnd), &mapper::status(), command(&HOVER), command(&PRESSED))).show(dc);
             EndPaint(hwnd, &ps);
         }
@@ -614,12 +634,6 @@ unsafe fn handle(hwnd: HWND, msg: u32, lparam: isize) -> Option<isize> {
                 TrackMouseEvent(&mut track);
             }
             set(&HOVER, button_at(hwnd, lparam));
-            if PRESSED.load(Relaxed) == OPACITY {
-                if let Some(percent) = opacity_at(hwnd, lparam) {
-                    mapper::set_reference_opacity(percent, false);
-                    update(false);
-                }
-            }
         }
         WM_MOUSELEAVE => {
             TRACKING.store(false, Relaxed);
@@ -627,19 +641,20 @@ unsafe fn handle(hwnd: HWND, msg: u32, lparam: isize) -> Option<isize> {
         }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             let button = button_at(hwnd, lparam);
+            // Like any list, these open on the press.
             if button == TILESET {
-                // Like any list, it opens on the press.
                 if let Some((x, ..)) = current_layout(hwnd).tileset {
                     run(hwnd, Command::Tileset, x);
+                }
+            } else if button == ARROW {
+                // The same press closes the panel when it is open.
+                if !crate::reference_panel::just_closed() {
+                    open_reference_panel();
                 }
             } else if button >= 0 {
                 SetCapture(hwnd);
                 set(&HOVER, button);
                 set(&PRESSED, button);
-                if let (OPACITY, Some(percent)) = (button, opacity_at(hwnd, lparam)) {
-                    mapper::set_reference_opacity(percent, true);
-                    update(false);
-                }
             }
         }
         WM_LBUTTONUP => {
@@ -647,13 +662,9 @@ unsafe fn handle(hwnd: HWND, msg: u32, lparam: isize) -> Option<isize> {
             if button >= 0 {
                 ReleaseCapture();
                 InvalidateRect(hwnd, core::ptr::null(), 0);
-                if button == OPACITY {
-                    mapper::save_references();
-                    mapper::focus_view();
-                } else if button_at(hwnd, lparam) == button {
+                if button_at(hwnd, lparam) == button {
                     let l = current_layout(hwnd);
-                    let b = if button >= EXTRA { l.extras.get((button - EXTRA) as usize) } else { l.buttons.get(button as usize) };
-                    if let Some(b) = b.filter(|b| enabled(b.item.command, &mapper::status())) {
+                    if let Some(b) = l.button(button).filter(|b| enabled(b.item.command, &mapper::status())) {
                         run(hwnd, b.item.command, b.x);
                     }
                 }
@@ -663,6 +674,11 @@ unsafe fn handle(hwnd: HWND, msg: u32, lparam: isize) -> Option<isize> {
         _ => return None,
     }
     Some(0)
+}
+
+/// Does what a click on the Reference button does.
+pub unsafe fn press_reference() {
+    run(WINDOW.load(Relaxed) as HWND, Command::Reference, 0);
 }
 
 /// Runs `command`. A menu opens under the button at `x`.
@@ -678,22 +694,14 @@ unsafe fn run(hwnd: HWND, command: Command, x: i32) {
         Command::Below => overlay::show(!overlay::shown().0, overlay::shown().1),
         Command::Above => overlay::show(overlay::shown().0, !overlay::shown().1),
         Command::Blocked => overlay::toggle_blocked(),
-        Command::ShowReferences => mapper::toggle_references(),
-        Command::AddReference => mapper::add_reference(),
-        Command::MatchReference => mapper::match_reference(),
-        Command::CoverReference => mapper::cover_reference(),
-        Command::Opacity => {}
+        // Without an image there is nothing to show yet.
+        Command::Reference if mapper::status().references > 0 => mapper::toggle_references(),
+        // The panel has the keyboard until it closes.
+        Command::Reference | Command::ReferencePanel => return open_reference_panel(),
+        Command::Done => mapper::stop_moving_references(),
         Command::Help => crate::help::show(GetAncestor(hwnd, GA_ROOT)),
-        Command::More => {
-            let mut corner = POINT { x: x + FRAME, y: BUTTON_TOP + BUTTON_H + FRAME };
-            ClientToScreen(hwnd, &mut corner);
-            mapper::more_menu(hwnd, corner);
-        }
-        Command::Tileset => {
-            let mut corner = POINT { x: x + FRAME, y: BUTTON_TOP + BUTTON_H + FRAME };
-            ClientToScreen(hwnd, &mut corner);
-            mapper::tileset_menu(hwnd, corner);
-        }
+        Command::More => mapper::more_menu(hwnd, corner(hwnd, x)),
+        Command::Tileset => mapper::tileset_menu(hwnd, corner(hwnd, x)),
     }
     // The keys go on working on the map.
     mapper::focus_view();
@@ -704,14 +712,20 @@ unsafe fn run(hwnd: HWND, command: Command, x: i32) {
 unsafe fn place_tips(hwnd: HWND) {
     let l = current_layout(hwnd);
     let area = |x: i32, w: i32| RECT { left: x + FRAME, top: BUTTON_TOP + FRAME, right: x + w + FRAME, bottom: BUTTON_TOP + BUTTON_H + FRAME };
-    let mut areas: Vec<(RECT, &str)> =
-        l.buttons.iter().map(|b| (area(b.x, b.w), b.item.tip)).collect();
-    // Always there, so that the tooltips keep their numbers.
+    // All of them, also those that do not show, so that the tooltips keep
+    // their numbers.
+    let mut areas: Vec<(RECT, &str)> = GROUPS
+        .iter()
+        .flat_map(|group| group.iter())
+        .zip(0..)
+        .map(|(item, place)| {
+            // The arrow has its own.
+            let arrow = if item.command == Command::Reference { ARROW_W } else { 0 };
+            (l.button(place).map_or(RECT::default(), |b| area(b.x, b.w - arrow)), item.tip)
+        })
+        .collect();
+    areas.push((area(l.arrow, ARROW_W), ARROW_TIP));
     areas.push((l.tileset.map_or(RECT::default(), |(x, w, _)| area(x, w)), TILESET_TIP));
-    for (i, item) in REFERENCE_ITEMS.iter().enumerate() {
-        areas.push((l.extras.get(i).map_or(RECT::default(), |b| area(b.x, b.w)), item.tip));
-    }
-    areas.push((l.slider.map_or(RECT::default(), |(x, w)| area(x, w)), OPACITY_TIP));
     let tips = TIPS.load(Relaxed) as HWND;
     if tips.is_null() {
         TIPS.store(add_tips(hwnd, &areas) as usize, Relaxed);
@@ -741,22 +755,16 @@ mod tests {
 
     #[test]
     fn labels_go_away_as_the_bar_gets_narrow() {
-        let labels = |width| layout(width, &After::Nothing, text_width).buttons.iter().filter(|b| b.labeled).map(|b| b.item.label).collect::<Vec<_>>();
-        assert_eq!(labels(1600).len(), 14);
+        let list = |name: &str| Context::Objects(name.into());
+        let labels = |width| layout(width, &list(""), text_width).buttons.iter().filter(|b| b.labeled).map(|b| b.item.label).collect::<Vec<_>>();
+        assert_eq!(labels(1600).len(), 13);
         let narrow = labels(820);
         assert!(narrow.contains(&"Place") && !narrow.contains(&"Ungroup"), "{narrow:?}");
         assert!(labels(300).is_empty());
-        let list = |name: &str| After::Tileset(name.into());
-        let nothing = After::Nothing;
-        for (width, after) in [(530, nothing.clone()), (820, nothing.clone()), (1000, nothing.clone()), (1600, nothing), (660, list("010: A long tileset name")), (1600, list("010: Snow")), (750, After::Reference), (1600, After::Reference)] {
-            let l = layout(width, &after, text_width);
+        for (width, context) in [(330, Context::Paint), (1600, Context::Paint), (500, list("")), (820, list("")), (1600, list("")), (620, list("010: A long tileset name")), (1600, list("010: Snow")), (450, Context::Reference), (1600, Context::Reference)] {
+            let l = layout(width, &context, text_width);
             assert!(l.buttons.windows(2).all(|w| w[0].x + w[0].w <= w[1].x), "buttons overlap at {width}");
-            assert_eq!(l.tileset.is_some(), matches!(after, After::Tileset(_)));
-            assert_eq!((l.slider.is_some(), l.extras.len()), if after == After::Reference { (true, 3) } else { (false, 0) });
-            if let Some((x, w)) = l.slider {
-                let help = l.buttons.iter().find(|b| b.item.command == Command::Help).unwrap().x;
-                assert!(l.extras.windows(2).all(|p| p[0].x + p[0].w <= p[1].x) && l.extras[2].x + l.extras[2].w <= x && x + w <= help, "the slider overlaps at {width}");
-            }
+            assert_eq!(l.tileset.is_some(), matches!(&context, Context::Objects(name) if !name.is_empty()));
             if let Some((x, w, _)) = l.tileset {
                 let free = l.buttons.iter().all(|b| b.x + b.w <= x || x + w <= b.x);
                 assert!(free && x + w <= width, "the list overlaps at {width}");
@@ -764,6 +772,24 @@ mod tests {
             let last = l.buttons.last().unwrap();
             assert!(last.x + last.w <= width, "the bar does not fit {width}");
         }
+    }
+
+    #[test]
+    fn the_bar_has_what_the_tool_needs() {
+        let bar = |context: Context| layout(1600, &context, text_width);
+        let commands = |l: &Layout| l.buttons.iter().map(|b| b.item.command).collect::<Vec<_>>();
+        let (paint, objects, reference) = (bar(Context::Paint), bar(Context::Objects("013".into())), bar(Context::Reference));
+        assert!(!commands(&paint).contains(&Command::Undo) && !commands(&paint).contains(&Command::Done));
+        assert!(commands(&objects).contains(&Command::Group) && !commands(&objects).contains(&Command::Done));
+        assert!(commands(&reference).contains(&Command::Done) && !commands(&reference).contains(&Command::Group));
+        // What they share stays where it is.
+        for l in [&objects, &reference] {
+            assert!(paint.buttons[..8].iter().zip(&l.buttons).all(|(a, b)| (a.place, a.x) == (b.place, b.x)));
+        }
+        // The arrow is not the rest of its button.
+        let b = paint.buttons.iter().find(|b| b.item.command == Command::Reference).unwrap();
+        assert_eq!((paint.command(paint.at(b.x + 3)), paint.command(paint.at(b.x + b.w - 3))), (Some(Command::Reference), Some(Command::ReferencePanel)));
+        assert_eq!(paint.command(paint.at(b.x + b.w + 3)), None);
     }
 
     #[test]
@@ -785,9 +811,7 @@ mod tests {
         let group = Status { groups: 1, whole_group: true, ..two };
         assert_eq!(hint(&group).0, "Group of 2 selected");
         assert!(!all(&group).contains("[Ctrl+G]") && all(&group).contains("ungroup"));
-        let empty = Status { tool: Tool::Reference, ..Default::default() };
-        assert!(all(&empty).contains("Add image"));
-        assert!(all(&Status { references: 1, reference_opacity: Some(50), ..empty }).contains("corner to resize"));
+        assert!(all(&Status { tool: Tool::Reference, ..Default::default() }).contains("[Esc] done"));
     }
 
     /// cargo test preview_bar -- --ignored
@@ -796,7 +820,7 @@ mod tests {
     fn preview_bar() {
         let base = Status { shown: (true, true), tileset: "013: Town".into(), ..Default::default() };
         let placing = Status { tool: Tool::Place, brush: Brush::Tiles(3, 5), can_undo: true, ..base.clone() };
-        let reference = base.clone();
+        let traced = Status { references: 1, references_shown: true, reference_opacity: Some(50), ..base.clone() };
         let group = Status { tool: Tool::Select, selected: 3, groups: 1, whole_group: true, can_undo: true, blocked: true, ..base.clone() };
         let two = Status { groups: 0, whole_group: false, selected: 2, snap: true, tool: Tool::Lasso, ..group.clone() };
         for (i, (width, status, hover)) in [
@@ -807,8 +831,8 @@ mod tests {
             (1636, Status { tileset: "010: Snowy forest".into(), other_tileset: true, ..placing.clone() }, None),
             (675, placing.clone(), None),
             (530, placing, None),
-            (1636, Status { tool: Tool::Reference, references: 1, references_shown: true, reference_opacity: Some(50), can_undo: true, ..reference.clone() }, Some(Command::AddReference)),
-            (1000, Status { tool: Tool::Reference, ..reference }, None),
+            (1636, traced.clone(), Some(Command::ReferencePanel)),
+            (1636, Status { tool: Tool::Reference, can_undo: true, ..traced }, Some(Command::Done)),
         ]
         .into_iter()
         .enumerate()

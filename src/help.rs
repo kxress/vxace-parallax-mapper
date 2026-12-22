@@ -30,7 +30,6 @@ const LEFT: &[Row] = &[
     Row::Tool(Icon::Place, "Place", "[P]", "Puts the palette's tiles anywhere"),
     Row::Tool(Icon::Select, "Select", "[S]", "Click, or drag a rectangle"),
     Row::Tool(Icon::Lasso, "Lasso", "[L]", "Draw a line around objects"),
-    Row::Tool(Icon::Picture, "Reference", "[R]", "An image to trace, only in the editor"),
     Row::Title("Selecting objects"),
     Row::Keys("[Shift+Click]", "Add or remove an object"),
     Row::Keys("[Ctrl+Click]", "Select while you place tiles"),
@@ -54,7 +53,7 @@ const RIGHT: &[Row] = &[
     Row::Title("Showing"),
     Row::Keys("[F2] [F3] [F4]", "Layers below, above, or all"),
     Row::Keys("[B]", "Cells that block the player"),
-    Row::Keys("[V]", "The reference image"),
+    Row::Keys("[R]", "The reference image"),
 ];
 
 const NOTES: &[(Icon, &str)] = &[

@@ -21,6 +21,7 @@ mod palette_view;
 mod passage;
 mod patch;
 mod picture;
+mod reference_panel;
 mod references;
 mod regions;
 mod ruby;
@@ -99,6 +100,7 @@ pub unsafe extern "C" fn RGSSInitialize3(_module: HMODULE) -> usize {
         layer_buttons::install();
         palette_view::install();
         strip::install();
+        reference_panel::install();
         help::install();
     }
     result
