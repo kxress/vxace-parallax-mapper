@@ -41,7 +41,7 @@ use crate::history::{Change, History};
 use crate::menu::{self, End, Entry};
 use crate::overlay::{self, Item, Outline, OutlineKind, Placed};
 use crate::palette;
-use crate::references::{self, Blend, Hold, Reference, References};
+use crate::references::{self, Align, Blend, Hold, Reference, References};
 use crate::regions::{self, Cell, Marks};
 use crate::passage::{self, Table};
 use crate::sprites::{self, draw_order, MapSprites, Sprite};
@@ -706,6 +706,65 @@ pub fn set_reference_opacity(percent: u8, first: bool) {
         }
         m.repaint_reference();
     });
+}
+
+/// Moves the selected reference image to an edge or the middle of the map, and
+/// the map view to where it can be seen.
+pub fn align_reference(align: Align) {
+    let rect = with(|m| {
+        let map = m.map_size;
+        let before = m.references().current().map(|r| (r.x, r.y))?;
+        let mut moved = m.references().current()?.clone();
+        moved.align(align, map);
+        if (moved.x, moved.y) != before {
+            m.change_reference(|r| r.align(align, map));
+        }
+        Some((moved.rect(), map))
+    });
+    if let Some((rect, map)) = rect {
+        unsafe { scroll_to(rect, map, align) };
+    }
+}
+
+/// Scrolls the map view just as far as it takes to show `rect`, in map pixels
+/// on a map of `map` pixels. What is larger than the view shows where `align`
+/// put it.
+unsafe fn scroll_to((x, y, width, height): Rect, map: (i32, i32), align: Align) {
+    let (hwnd, view) = (VIEW_HWND.load(Relaxed) as HWND, VIEW.load(Relaxed) as *const u8);
+    if hwnd.is_null() || view.is_null() {
+        return;
+    }
+    let Some(tile) = tile_size(view) else { return };
+    let mut client = RECT::default();
+    GetClientRect(hwnd, &mut client);
+    let (across, down) = match align {
+        Align::Left => (Some(0), None),
+        Align::Center => (Some(1), None),
+        Align::Right => (Some(2), None),
+        Align::Top => (None, Some(0)),
+        Align::Middle => (None, Some(1)),
+        Align::Bottom => (None, Some(2)),
+    };
+    for (bar, message, start, size, map, view, part) in [(SB_HORZ, WM_HSCROLL, x, width, map.0, client.right, across), (SB_VERT, WM_VSCROLL, y, height, map.1, client.bottom, down)] {
+        let zoomed = |v: i32| v * tile / T;
+        let now = GetScrollPos(hwnd, bar);
+        let to = scroll_target(now, view, zoomed(start), zoomed(size), part).clamp(0, (zoomed(map) - view).max(0));
+        if to != now {
+            // The view does nothing with SB_THUMBPOSITION.
+            SendMessageW(hwnd, message, SB_THUMBTRACK | (to as usize) << 16, 0);
+        }
+    }
+}
+
+/// Where a view of `view` pixels, scrolled to `now`, goes to show the `size`
+/// pixels from `start`. When they do not fit, `part` is 0 for their start, 1
+/// for the middle and 2 for the end, and None for whatever is nearest.
+fn scroll_target(now: i32, view: i32, start: i32, size: i32, part: Option<i32>) -> i32 {
+    let end = start + size - view;
+    match part {
+        Some(part) if end > start => start + (end - start) * part / 2,
+        _ => now.clamp(start.min(end), start.max(end)),
+    }
 }
 
 pub fn set_reference_blend(blend: Blend) {
@@ -2482,6 +2541,15 @@ mod tests {
         drag(&mut m, ALT, &u, false);
         assert_eq!(selected(&m), [0, 2]);
         assert!(LASSO_ALT.swap(false, Relaxed));
+    }
+
+    #[test]
+    fn the_view_scrolls_only_as_far_as_an_image_needs() {
+        // One that fits: seen already, past the end, and before the start.
+        assert_eq!((scroll_target(100, 500, 150, 200, Some(0)), scroll_target(100, 500, 900, 200, Some(2)), scroll_target(800, 500, 150, 200, None)), (100, 600, 150));
+        // One that does not.
+        assert_eq!([Some(0), Some(1), Some(2), None].map(|part| scroll_target(0, 500, 200, 900, part)), [200, 400, 600, 200]);
+        assert_eq!(scroll_target(300, 500, 200, 900, None), 300);
     }
 
     #[test]

@@ -113,6 +113,20 @@ impl Reference {
         (self.x, self.y, self.width) = (0, 0, self.size.0);
     }
 
+    /// Moves the picture to an edge or the middle of a map of `map` pixels. The
+    /// other direction stays as it is.
+    pub fn align(&mut self, align: Align, map: (i32, i32)) {
+        let (_, _, w, h) = self.rect();
+        match align {
+            Align::Left => self.x = 0,
+            Align::Center => self.x = (map.0 - w).div_euclid(2),
+            Align::Right => self.x = map.0 - w,
+            Align::Top => self.y = 0,
+            Align::Middle => self.y = (map.1 - h).div_euclid(2),
+            Align::Bottom => self.y = map.1 - h,
+        }
+    }
+
     /// Makes the picture just large enough to cover a map of `map` pixels from
     /// its top left corner. It keeps its shape, so some of it can be outside.
     pub fn cover(&mut self, map: (i32, i32)) {
@@ -120,6 +134,17 @@ impl Reference {
         let wide_enough = (map.1 as i64 * w + h - 1) / h;
         (self.x, self.y, self.width) = (0, 0, map.0.max(wide_enough as i32));
     }
+}
+
+/// Where a picture goes on the map, from side to side or from top to bottom.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+    Top,
+    Middle,
+    Bottom,
 }
 
 /// What a click on a picture takes hold of.
@@ -348,6 +373,22 @@ mod tests {
         }
         r.match_pixels();
         assert_eq!(r.rect(), (0, 0, 200, 100));
+    }
+
+    #[test]
+    fn aligns_one_direction_at_a_time() {
+        let mut r = wide(30, 40, 200);
+        let places = [(0, 40), (100, 40), (200, 40), (200, 0), (200, 150), (200, 300)];
+        for (align, place) in [Align::Left, Align::Center, Align::Right, Align::Top, Align::Middle, Align::Bottom].into_iter().zip(places) {
+            r.align(align, (400, 400));
+            assert_eq!((r.x, r.y), place, "{align:?}");
+        }
+        // One larger than the map sticks out where it is not aligned.
+        r.width = 600;
+        r.align(Align::Right, (400, 400));
+        assert_eq!(r.rect(), (-200, 300, 600, 300));
+        r.align(Align::Center, (400, 400));
+        assert_eq!(r.x, -100);
     }
 
     #[test]

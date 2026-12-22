@@ -433,7 +433,8 @@ unsafe fn handle(hwnd: HWND, msg: u32, lparam: isize) -> Option<isize> {
                 }
             });
         }
-        WM_CAPTURECHANGED => {
+        // With its owner, when the user goes to another program.
+        WM_CAPTURECHANGED | WM_DESTROY => {
             with(|m| m.end = m.end.or(Some(End::Closed)));
         }
         WM_TIMER => {

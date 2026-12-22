@@ -4,10 +4,11 @@
 use crate::fog_image::FogImage;
 use crate::icons::{self, Icon};
 use crate::mapper::{self, Tool};
-use crate::references::{Blend, OPACITY};
+use crate::menu::{self, End, Entry};
+use crate::references::{Align, Blend, OPACITY};
 use crate::sys::*;
 use crate::toolbar;
-use crate::ui::{self, register, Canvas, Font};
+use crate::ui::{self, add_tips, move_tips, register, Canvas, Font};
 use std::cell::Cell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
@@ -25,9 +26,20 @@ const SLIDER_LEFT: i32 = PAD + 58;
 const SLIDER_W: i32 = WIDTH - PAD - 42 - SLIDER_LEFT;
 const BUTTONS: [(Part, Icon, &str, i32); 3] =
     [(Part::Actual, Icon::Actual, "Original size", 106), (Part::Cover, Icon::Cover, "Cover map", 92), (Part::Move, Icon::Move, "Move or resize", 116)];
-/// Each of the blending modes, which are side by side under the slider.
-const BLEND_W: i32 = 64;
-const BLEND_H: i32 = 24;
+/// The list of blending modes, about as wide as the menu it opens.
+const BLEND_W: i32 = 150;
+/// Each of the buttons that align an image, and the space between those for
+/// the sides and those for the top and bottom.
+const ALIGN_W: i32 = 28;
+const ALIGN_GAP: i32 = 14;
+const ALIGN: [(Align, Icon, &str); 6] = [
+    (Align::Left, Icon::AlignLeft, "Align with the left edge of the map"),
+    (Align::Center, Icon::AlignCenter, "Center on the map horizontally"),
+    (Align::Right, Icon::AlignRight, "Align with the right edge of the map"),
+    (Align::Top, Icon::AlignTop, "Align with the top edge of the map"),
+    (Align::Middle, Icon::AlignMiddle, "Center on the map vertically"),
+    (Align::Bottom, Icon::AlignBottom, "Align with the bottom edge of the map"),
+];
 const ADD_W: i32 = 112;
 const ABOUT: [&str; 2] = ["An image over the map to trace.", "Only the editor shows it, never the game."];
 
@@ -37,7 +49,8 @@ enum Part {
     Image(usize),
     Remove(usize),
     Opacity,
-    Blend(Blend),
+    Blend,
+    Align(Align),
     Actual,
     Cover,
     Move,
@@ -63,10 +76,13 @@ fn layout(images: usize) -> (Vec<(Part, Area)>, i32) {
         y += 8;
         parts.push((Part::Opacity, (SLIDER_LEFT, y, SLIDER_W, 22)));
         y += 22 + 6;
-        for (i, blend) in Blend::ALL.into_iter().enumerate() {
-            parts.push((Part::Blend(blend), (SLIDER_LEFT + i as i32 * (BLEND_W + 4), y, BLEND_W, BLEND_H)));
+        parts.push((Part::Blend, (SLIDER_LEFT, y, BLEND_W, BUTTON_H)));
+        y += BUTTON_H + 6;
+        for (i, (align, _, _)) in ALIGN.into_iter().enumerate() {
+            let group = if i < 3 { 0 } else { ALIGN_GAP };
+            parts.push((Part::Align(align), (SLIDER_LEFT + i as i32 * (ALIGN_W + 4) + group, y, ALIGN_W, BUTTON_H)));
         }
-        y += BLEND_H + 10;
+        y += BUTTON_H + 10;
         let mut x = PAD;
         for (part, _, _, w) in BUTTONS {
             parts.push((part, (x, y, w, BUTTON_H)));
@@ -162,13 +178,20 @@ fn render(images: &[Image], selected: Option<usize>, (opacity, blend): (u8, Blen
                 c.slider(x, middle, w, (opacity as f32 - low) / (high - low), true);
                 c.text(x + w + 8, middle, &format!("{opacity}%"), Font::Normal, ui::TEXT);
             }
-            Part::Blend(mode) => {
-                button(&mut c, (left, top, wide, high), over, over && pressed == Some(part) || mode == blend);
-                if mode == Blend::ALL[0] {
-                    c.text(PAD, y + h / 2, "Blend", Font::Normal, ui::TEXT_SOFT);
+            Part::Blend => {
+                c.text(PAD, y + h / 2, "Blend", Font::Normal, ui::TEXT_SOFT);
+                button(&mut c, (left, top, wide, high), over, pressed == Some(part));
+                c.text(x + 9, y + h / 2, blend.name(), Font::Normal, ui::TEXT);
+                icons::draw(&mut c, Icon::More, x + w - 20, y + 5, true);
+            }
+            Part::Align(align) => {
+                if align == Align::Left {
+                    c.text(PAD, y + h / 2, "Align", Font::Normal, ui::TEXT_SOFT);
                 }
-                let name = mode.name();
-                c.text(x + (w - c.text_width(name, Font::Normal)) / 2, y + h / 2, name, Font::Normal, ui::TEXT);
+                button(&mut c, (left, top, wide, high), over, over && pressed == Some(part));
+                if let Some((_, icon, _)) = ALIGN.iter().find(|a| a.0 == align) {
+                    icons::draw(&mut c, *icon, x + 6, y + 5, true);
+                }
             }
             Part::Add | Part::Actual | Part::Cover | Part::Move => {
                 button(&mut c, (left, top, wide, high), over, over && pressed == Some(part));
@@ -202,6 +225,7 @@ fn render_now() -> Canvas {
 }
 
 static WINDOW: AtomicUsize = AtomicUsize::new(0);
+static TIPS: AtomicUsize = AtomicUsize::new(0);
 /// When the panel last closed, in GetTickCount's milliseconds.
 static CLOSED: AtomicU32 = AtomicU32::new(0);
 
@@ -235,6 +259,27 @@ pub unsafe fn open(frame: HWND, corner: POINT) {
     TRACKING.set(false);
     let window = CreateWindowExW(0, wide(CLASS_NAME).as_ptr(), core::ptr::null(), WS_POPUP | WS_VISIBLE, x, corner.y, WIDTH, height, frame, core::ptr::null_mut(), crate::self_module(), core::ptr::null());
     WINDOW.store(window as usize, Relaxed);
+    TIPS.store(add_tips(window, &tips()) as usize, Relaxed);
+}
+
+/// Where the tooltips go, for the buttons that have no text.
+fn tips() -> Vec<(RECT, &'static str)> {
+    let parts = layout(mapper::reference_images().0.len()).0;
+    let area = |align: Align| parts.iter().find(|p| p.0 == Part::Align(align)).map_or(RECT::default(), |&(_, (x, y, w, h))| RECT { left: x, top: y, right: x + w, bottom: y + h });
+    ALIGN.iter().map(|&(align, _, tip)| (area(align), tip)).collect()
+}
+
+/// Opens the list of blending modes under its box.
+unsafe fn choose_blend(hwnd: HWND) {
+    let Some(&(_, (x, y, _, h))) = layout(mapper::reference_images().0.len()).0.iter().find(|p| p.0 == Part::Blend) else { return };
+    let mut at = POINT { x, y: y + h };
+    ClientToScreen(hwnd, &mut at);
+    let now = mapper::status().reference_blend;
+    let entries = Blend::ALL.iter().map(|&b| Entry::new(None, b.name(), "", true, b == now)).collect();
+    if let End::Chosen(i) = menu::open(hwnd, at, None, entries) {
+        mapper::set_reference_blend(Blend::ALL[i]);
+        toolbar::update();
+    }
 }
 
 unsafe fn close() {
@@ -305,11 +350,16 @@ unsafe fn handle(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> Option<i
         }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             let part = part_at(images(), x, y);
+            set(&HOVER, part);
+            set(&PRESSED, part);
+            if part == Some(Part::Blend) {
+                choose_blend(hwnd);
+                set(&PRESSED, None);
+                return Some(0);
+            }
             if part.is_some() {
                 SetCapture(hwnd);
             }
-            set(&HOVER, part);
-            set(&PRESSED, part);
             if part == Some(Part::Opacity) {
                 fade(true);
             }
@@ -343,7 +393,7 @@ unsafe fn run(hwnd: HWND, part: Part) {
     match part {
         Part::Image(i) => mapper::choose_reference(i),
         Part::Remove(i) => mapper::remove_reference(i),
-        Part::Blend(blend) => mapper::set_reference_blend(blend),
+        Part::Align(align) => mapper::align_reference(align),
         Part::Actual => mapper::match_reference(),
         Part::Cover => mapper::cover_reference(),
         Part::Move => {
@@ -357,9 +407,10 @@ unsafe fn run(hwnd: HWND, part: Part) {
                 toolbar::open_reference_panel();
             }
         }
-        Part::Opacity => {}
+        Part::Opacity | Part::Blend => {}
     }
     if IsWindow(hwnd) != 0 {
+        move_tips(TIPS.load(Relaxed) as HWND, hwnd, &tips());
         SetWindowPos(hwnd, core::ptr::null_mut(), 0, 0, WIDTH, layout(mapper::reference_images().0.len()).1, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
         InvalidateRect(hwnd, core::ptr::null(), 0);
     }
@@ -400,7 +451,7 @@ mod tests {
         let image = Arc::new(FogImage::new(pixels));
         let images = |names: &[&str]| names.iter().map(|n| Image { name: n.to_string(), image: Some(image.clone()) }).collect::<Vec<_>>();
         render(&[], None, (50, Blend::Normal), None, None).save("target/panel0.png");
-        render(&images(&["village.png"]), Some(0), (50, Blend::Multiply), Some(Part::Blend(Blend::Screen)), None).save("target/panel1.png");
-        render(&images(&["village.png", "a picture with a name that is much too long for the row.jpg", "sketch.bmp"]), Some(1), (80, Blend::Normal), Some(Part::Remove(2)), None).save("target/panel3.png");
+        render(&images(&["village.png"]), Some(0), (50, Blend::Multiply), Some(Part::Blend), None).save("target/panel1.png");
+        render(&images(&["village.png", "a picture with a name that is much too long for the row.jpg", "sketch.bmp"]), Some(1), (80, Blend::Normal), Some(Part::Align(Align::Middle)), None).save("target/panel3.png");
     }
 }
