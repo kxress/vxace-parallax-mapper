@@ -2,6 +2,8 @@
 
 Parallax mapping inside the RPG Maker VX Ace map editor. You pick tiles in the tileset palette and place them anywhere on the map, to the pixel. Saving the project draws them into images and adds those to the map as Victor Engine fog layers. It also marks the cells the placed tiles block with a region, which makes them block the player. You choose which maps use it; the others stay as they are.
 
+It also shows fog layers in the editor, like [VX Ace Editor Parallax](https://github.com/kxress/vxace-editor-parallax). Use that plugin if you only want to see them. An editor copy can have only one of the two.
+
 ## Install
 
 1. Download `vxace-parallax-mapper.zip` from [Releases](../../releases/latest) and extract it.
