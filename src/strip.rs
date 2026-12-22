@@ -222,8 +222,6 @@ fn hint(s: &Status) -> (String, Vec<&'static str>) {
     }
 }
 
-const UNSAVED: &str = "Save to update the game";
-
 fn render(width: i32, s: &Status, hover: Option<Command>, pressed: Option<Command>) -> Canvas {
     let mut c = Canvas::new(width, HEIGHT);
     c.gradient(0, 0, width, ROW, 0xe9f2ff, 0xc3dbfb);
@@ -270,17 +268,8 @@ fn render(width: i32, s: &Status, hover: Option<Command>, pressed: Option<Comman
         }
     }
     let middle = ROW + HINT_ROW / 2 - 1;
-    let mut end = width - MARGIN - 2;
+    let end = width - MARGIN - 2;
     let (title, hints) = hint(s);
-    let title_width = c.text_width(&title, Font::Bold);
-    if s.unsaved {
-        let w = c.text_width(UNSAVED, Font::Normal);
-        if MARGIN + title_width + w + 60 < end {
-            c.text(end - w, middle, UNSAVED, Font::Normal, 0x9a5b13);
-            c.round_rect((end - w - 13) as f32, middle as f32 - 4.0, 8.0, 8.0, 4.0, ui::ORANGE, ui::ORANGE);
-            end -= w + 26;
-        }
-    }
     let mut x = c.text(MARGIN + 4, middle, &title, Font::Bold, ui::TEXT) + 12;
     for hint in hints {
         // Whole hints only; the first ones matter most.
@@ -581,7 +570,7 @@ mod tests {
     #[ignore]
     fn preview_bar() {
         let base = Status { shown: (true, true), ..Default::default() };
-        let placing = Status { tool: Tool::Place, brush: Brush::Tiles(3, 5), can_undo: true, unsaved: true, ..base.clone() };
+        let placing = Status { tool: Tool::Place, brush: Brush::Tiles(3, 5), can_undo: true, ..base.clone() };
         let group = Status { tool: Tool::Select, selected: 3, groups: 1, whole_group: true, can_undo: true, blocked: true, ..base.clone() };
         let two = Status { groups: 0, whole_group: false, selected: 2, snap: true, tool: Tool::Lasso, ..group.clone() };
         for (i, (width, status, hover)) in [

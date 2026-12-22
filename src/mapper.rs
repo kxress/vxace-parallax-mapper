@@ -236,7 +236,6 @@ pub struct Status {
     pub moving: Option<(i32, i32)>,
     /// The mouse draws a rectangle or a lasso.
     pub selecting: bool,
-    pub unsaved: bool,
     /// The layers shown, below and above the player.
     pub shown: (bool, bool),
     pub blocked: bool,
@@ -715,7 +714,6 @@ impl Mapper {
         status.whole_group = groups.len() == 1 && groups[0] != 0;
         status.groups = groups.iter().filter(|&&g| g != 0).count();
         (status.can_undo, status.can_redo) = (map.can_undo(), map.can_redo());
-        status.unsaved = map.dirty;
         match &self.drag {
             Some(Drag::Move { anchor, moved: true, .. }) => status.moving = map.sprites.get(*anchor).map(|s| (s.x, s.y)),
             Some(Drag::Area { .. }) => status.selecting = true,
@@ -1551,7 +1549,7 @@ mod tests {
         assert_eq!(selected(&mut m, &[0, 1, 2]), (1, false, true));
         assert!(!m.status().can_undo);
         m.group(true);
-        assert!(m.status().can_undo && m.status().whole_group && m.status().unsaved);
+        assert!(m.status().can_undo && m.status().whole_group);
     }
 
     #[test]
