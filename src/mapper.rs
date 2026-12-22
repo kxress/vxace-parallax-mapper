@@ -11,8 +11,8 @@
 // the region that blocks the player in game (see mark_regions).
 //
 // Only maps whose note has the tag use the mapper. The user picks a tool in
-// the bar (strip.rs) or with a letter key. With Paint, the map view is the
-// editor's own. With the others:
+// the toolbar (toolbar.rs) or with a letter key. With Paint, the map view is
+// the editor's own. With the others:
 // - Place: a click places the brush with its top left tile centered on the
 //   mouse, or on the grid with Snap or Shift, not both; the sprite follows
 //   the mouse until the button is released
@@ -29,9 +29,11 @@
 //   map tile to the palette, as in the editor
 // - Reference: moves and resizes the reference images, see references.rs.
 //   They show over the map with every tool, for the user to trace.
-// The keys are in `handle_key`.
+// The keys are in `handle_key`. Undo is for all of this and for what the
+// editor does itself, in every map, see history.rs.
 
 use crate::fog_image::{FogImage, Pixels};
+use crate::history::{Change, History};
 use crate::overlay::{self, Item, Outline, OutlineKind, Placed};
 use crate::palette;
 use crate::references::{self, Hold, Reference, References};
@@ -75,8 +77,6 @@ const KEY_M: usize = 0x4d;
 const KEY_P: usize = 0x50;
 const KEY_R: usize = 0x52;
 const KEY_S: usize = 0x53;
-const KEY_Y: usize = 0x59;
-const KEY_Z: usize = 0x5a;
 /// The lasso gets a point each time the mouse moves this many map pixels.
 const LASSO_STEP: i32 = 4;
 /// How far outside its sprites a group's frame is, in map pixels.
@@ -93,6 +93,14 @@ const EDITOR_UNDO: usize = 57643;
 const EDITOR_DELETE: usize = 57632;
 const EDITOR_MAP_MODE: usize = 6012;
 const EDITOR_MODES: core::ops::RangeInclusive<usize> = 6012..=6025;
+/// The last Ruby code that the editor runs to close a project.
+const CLOSE_PROJECT: &[u8] = b"$data_maps = {}";
+/// The start of the Ruby code that the editor's Shift Map runs for the start
+/// positions. The map's tiles and events move too, without undo.
+const SHIFT_MAP: &[u8] = b"@a = position_base(0);if @a.start_map_id == ";
+/// In the code the editor runs to delete a map. It also drops maps from
+/// memory, which is only the part before this.
+const DELETE_MAP: &[u8] = b"$data_mapinfos.delete(";
 /// How far past a line, in map pixels, its dots can reach at any zoom.
 const LINE_MARGIN: i32 = 16;
 
@@ -185,6 +193,8 @@ struct Keys {
 #[derive(Default)]
 struct Mapper {
     maps: HashMap<i32, MapSprites>,
+    /// What was done on each map, to undo it.
+    histories: HashMap<i32, History>,
     /// The map the map view shows, as of its last paint.
     map_id: i32,
     tilesets: Tilesets,
@@ -256,6 +266,8 @@ pub enum Brush {
 /// What the toolbar and the status bar show.
 #[derive(Clone, PartialEq, Default)]
 pub struct Status {
+    /// A map is open.
+    pub open: bool,
     /// The map uses the mapper.
     pub tagged: bool,
     pub tool: Tool,
@@ -266,7 +278,6 @@ pub struct Status {
     /// group.
     pub groups: usize,
     pub whole_group: bool,
-    pub can_undo: bool,
     pub can_redo: bool,
     /// Where the sprite is that the mouse moves.
     pub moving: Option<(i32, i32)>,
@@ -321,9 +332,43 @@ pub fn status() -> Status {
     status
 }
 
-/// Whether the tool in use has a change to undo.
+/// Whether something was done on the open map that can be undone.
 pub fn can_undo() -> bool {
-    with(|m| m.status().can_undo)
+    with(|m| m.histories.get(&m.map_id).is_some_and(History::can_undo))
+}
+
+/// The main map view's C++ object, once it was painted.
+pub fn view() -> Option<*mut u8> {
+    Some(VIEW.load(Relaxed) as *mut u8).filter(|view| !view.is_null())
+}
+
+/// The editor painted on the open map, or is about to, and its Table was
+/// `before`.
+pub fn on_stroke(before: Vec<u16>) {
+    with(|m| {
+        m.settle_as(Some(&before));
+        m.history().stroke(before);
+    });
+    crate::toolbar::update();
+}
+
+/// The editor changed something else on the open map. `change` puts it back.
+pub fn on_editor_change(change: Change) {
+    with(|m| m.record(change));
+    crate::toolbar::update();
+}
+
+/// The editor opens map `id`, or the user changed the properties of the one
+/// that is open. A new size has no undo.
+pub fn on_map(id: i32) {
+    with(|m| {
+        m.settle();
+        let (width, height) = m.map_size;
+        let same = |_: &mut [u16], size: (usize, usize)| size == ((width / T) as usize, (height / T) as usize);
+        if id == m.map_id && crate::ruby::with_map_table(id, same) != Some(true) {
+            m.history().forget_editors();
+        }
+    });
 }
 
 /// Whether the tool in use has something selected.
@@ -467,8 +512,15 @@ fn snaps(shift: bool) -> bool {
     SNAP.load(Relaxed) != shift
 }
 
+/// Undoes the last thing done on the open map, or with `back` false redoes
+/// what was undone last. That can be a change of the editor's own.
 pub fn undo(back: bool) {
-    with(|m| if tool() == Tool::Reference { m.undo_reference(back) } else { m.undo(back) });
+    // The editor is in the middle of a stroke.
+    let painting = unsafe { GetCapture() } as usize == VIEW_HWND.load(Relaxed) && with(|m| m.drag.is_none());
+    if painting || !with(|m| m.undo(back)) {
+        unsafe { MessageBeep(MB_ICONWARNING) };
+    }
+    crate::toolbar::update();
 }
 
 pub fn group(join: bool) {
@@ -608,10 +660,10 @@ pub fn match_reference() {
 pub fn set_reference_opacity(percent: u8, first: bool) {
     with(|m| {
         m.show_references(true);
-        let references = m.references();
         if first {
-            references.change();
+            m.record_references();
         }
+        let references = m.references();
         if let Some(r) = references.current() {
             r.opacity = percent.clamp(*references::OPACITY.start(), *references::OPACITY.end());
         }
@@ -624,12 +676,10 @@ pub fn save_references() {
     with(|m| m.save_references());
 }
 
-/// The reference images of map `map_id`, `size` map pixels large, and the
-/// corners of the selected one while the tool works on it. None when they do
-/// not show.
-pub fn references(map_id: i32, size: (i32, i32)) -> Option<(Vec<Placed>, Option<[(i32, i32); 4]>)> {
+/// The reference images of map `map_id`, and the corners of the selected one
+/// while the tool works on it. None when they do not show.
+pub fn references(map_id: i32) -> Option<(Vec<Placed>, Option<[(i32, i32); 4]>)> {
     with(|m| {
-        m.map_size = size;
         let editing = mode() && tool() == Tool::Reference;
         let references = m.references.entry(map_id).or_insert_with(|| references::load(map_id));
         if !references.shown || references.list.is_empty() {
@@ -652,9 +702,13 @@ pub fn focus_view() {
     }
 }
 
-/// Called by each paint of the map view with whether the map's note has the
-/// tag.
-pub fn set_tagged(tagged: bool) {
+/// Called by each paint of the map view with the map it shows, its size in map
+/// pixels and whether its note has the tag.
+pub fn show_map(map_id: i32, size: (i32, i32), tagged: bool) {
+    with(|m| {
+        m.show_map(map_id);
+        m.map_size = size;
+    });
     let view = VIEW_HWND.load(Relaxed) as HWND;
     if TAGGED.swap(tagged, Relaxed) != tagged && !view.is_null() {
         unsafe { PostMessageW(view, WM_LAYOUT, 0, 0) };
@@ -694,6 +748,10 @@ unsafe extern "system" fn frame_proc(hwnd: HWND, msg: u32, wparam: usize, lparam
 /// Handles the editor's command `id`, from a menu, the toolbar or a key.
 /// True when the editor must not run it.
 fn on_command(id: usize) -> bool {
+    if id == EDITOR_UNDO {
+        undo(true);
+        return true;
+    }
     if !mode() {
         return false;
     }
@@ -703,7 +761,6 @@ fn on_command(id: usize) -> bool {
         return false;
     }
     match id {
-        EDITOR_UNDO => undo(true),
         EDITOR_DELETE if tool() == Tool::Reference || with(|m| !m.selected.is_empty()) => delete(),
         _ => return false,
     }
@@ -808,7 +865,6 @@ pub unsafe fn menu(owner: HWND, at: POINT) {
         ("Lasso\tL", true, s.tool == Tool::Lasso),
         ("", false, false),
         ("Snap to grid\tG", true, s.snap),
-        ("Redo\tCtrl+Y", s.can_redo && s.tool != Tool::Paint, false),
         ("Group\tCtrl+G", s.can_group(), false),
         ("Ungroup\tCtrl+Shift+G", s.groups > 0, false),
         ("Select all objects\tCtrl+A", true, false),
@@ -824,16 +880,15 @@ pub unsafe fn menu(owner: HWND, at: POINT) {
         Some(1) => set_tool(Tool::Select),
         Some(2) => set_tool(Tool::Lasso),
         Some(4) => toggle_snap(),
-        Some(5) => undo(false),
-        Some(6) => group(true),
-        Some(7) => group(false),
-        Some(8) => select_all(),
-        Some(10) => overlay::toggle_blocked(),
-        Some(11) => {
+        Some(5) => group(true),
+        Some(6) => group(false),
+        Some(7) => select_all(),
+        Some(9) => overlay::toggle_blocked(),
+        Some(10) => {
             PostMessageW(VIEW_HWND.load(Relaxed) as HWND, WM_REFERENCES, 0, 0);
         }
-        Some(13) => crate::help::show(FRAME.load(Relaxed) as HWND),
-        Some(14) => use_in_map(false),
+        Some(12) => crate::help::show(FRAME.load(Relaxed) as HWND),
+        Some(13) => use_in_map(false),
         _ => {}
     }
 }
@@ -911,8 +966,6 @@ unsafe fn handle_key(msg: &MSG) -> bool {
         // The rest is the editor's while it paints.
         _ if !mode() => return false,
         VK_DELETE | VK_BACK => delete(),
-        KEY_Z if ctrl => undo(!shift),
-        KEY_Y if ctrl => undo(false),
         KEY_G if repeated => {}
         KEY_G if ctrl => group(!shift),
         KEY_G => toggle_snap(),
@@ -932,16 +985,27 @@ unsafe fn handle_key(msg: &MSG) -> bool {
 
 /// Runs after the editor evaluates `code` in Ruby. Saves the sprites when
 /// the editor saves the project, after the database and before the maps,
-/// and forgets them when it opens a project.
+/// and forgets them when it closes or opens a project.
 pub fn after_eval(code: &[u8]) {
-    match code.trim_ascii() {
+    let code = code.trim_ascii();
+    match code {
         b"rpgvx_save" => save_all(),
-        b"rpgvx_load" => {
-            crate::log!("project loaded");
+        b"rpgvx_load" | CLOSE_PROJECT => {
+            crate::log!("project {}", if code == CLOSE_PROJECT { "closed" } else { "loaded" });
             with(|m| {
                 *m = Mapper::default();
             });
             TOOL.store(0, Relaxed);
+            TAGGED.store(false, Relaxed);
+            // The next paint of the map view gives it.
+            VIEW.store(0, Relaxed);
+            crate::toolbar::update();
+        }
+        _ if code.starts_with(SHIFT_MAP) => with(|m| m.history().forget_editors()),
+        _ if code.starts_with(b"$data_maps.delete(") && code.windows(DELETE_MAP.len()).any(|c| c == DELETE_MAP) => {
+            // The next new map can get its ID.
+            let id = String::from_utf8_lossy(&code[18..]).split(')').next().and_then(|id| id.parse().ok()).unwrap_or(0);
+            with(|m| m.histories.remove(&id));
         }
         _ => {}
     }
@@ -1070,6 +1134,47 @@ impl Mapper {
         self.maps.entry(id).or_insert_with(|| load(id))
     }
 
+    /// What was done on the current map.
+    fn history(&mut self) -> &mut History {
+        self.histories.entry(self.map_id).or_default()
+    }
+
+    /// Adds `change` to what can be undone.
+    fn record(&mut self, change: Change) {
+        self.settle();
+        self.history().record(change);
+    }
+
+    /// Records the sprites as they are, to undo the change about to happen.
+    fn record_objects(&mut self) {
+        let map = self.map();
+        map.dirty = true;
+        let sprites = map.sprites.clone();
+        self.record(Change::Objects(sprites));
+    }
+
+    /// Records the reference images as they are, to undo the change about to
+    /// happen.
+    fn record_references(&mut self) {
+        let list = self.references().list.clone();
+        self.record(Change::References(list));
+    }
+
+    /// Finds what the editor's last stroke changed.
+    fn settle(&mut self) {
+        self.settle_as(None);
+    }
+
+    /// The same, with the map's Table as it was right after the stroke when
+    /// it has changed again since.
+    fn settle_as(&mut self, after: Option<&[u16]>) {
+        let id = self.map_id;
+        let Some(history) = self.histories.get_mut(&id).filter(|h| h.has_stroke()) else { return };
+        let none = Marks::new();
+        let marks = self.maps.get(&id).map_or(&none, |m| &m.marks);
+        crate::ruby::with_map_table(id, |now, size| history.settle(after.unwrap_or(now), size, marks));
+    }
+
     /// The tileset the palette shows and new sprites come from: 0 for the
     /// map's, and always that while the editor paints the map.
     fn active_tileset(&self) -> u32 {
@@ -1136,9 +1241,8 @@ impl Mapper {
         self.show_references(true);
         self.nudging = false;
         self.repaint_reference();
-        let references = self.references();
-        references.change();
-        if let Some(r) = references.current() {
+        self.record_references();
+        if let Some(r) = self.references().current() {
             change(r);
         }
         self.repaint_reference();
@@ -1150,8 +1254,8 @@ impl Mapper {
             return;
         }
         crate::log!("map {}: reference image {}", self.map_id, reference.file);
+        self.record_references();
         let references = self.references();
-        references.change();
         references.list.push(reference);
         references.selected = Some(references.list.len() - 1);
         references.shown = true;
@@ -1161,26 +1265,15 @@ impl Mapper {
     fn remove_reference(&mut self, index: usize) {
         self.drag = None;
         self.nudging = false;
-        let references = self.references();
-        if index >= references.list.len() {
+        if index >= self.references().list.len() {
             return;
         }
-        references.change();
+        self.record_references();
+        let references = self.references();
         references.list.remove(index);
         references.selected = references.list.len().checked_sub(1);
         self.save_references();
         overlay::redraw();
-    }
-
-    fn undo_reference(&mut self, back: bool) {
-        self.drag = None;
-        self.nudging = false;
-        if self.references().undo(back) {
-            self.save_references();
-            overlay::redraw();
-        } else {
-            unsafe { MessageBeep(MB_ICONWARNING) };
-        }
     }
 
     /// Moves the selected reference image by arrow `key`, a tile when `tile`
@@ -1191,12 +1284,10 @@ impl Mapper {
         }
         let (dx, dy) = arrow(key, tile);
         self.repaint_reference();
-        let nudging = std::mem::replace(&mut self.nudging, true);
-        let references = self.references();
-        if !nudging {
-            references.change();
+        if !std::mem::replace(&mut self.nudging, true) {
+            self.record_references();
         }
-        if let Some(r) = references.current() {
+        if let Some(r) = self.references().current() {
             (r.x, r.y) = (r.x + dx, r.y + dy);
         }
         self.repaint_reference();
@@ -1217,9 +1308,7 @@ impl Mapper {
     fn press_reference(&mut self, point: (i32, i32)) -> bool {
         self.nudging = false;
         let Some(hold) = self.select_reference(point) else { return false };
-        let references = self.references();
-        references.change();
-        let Some(r) = references.current() else { return false };
+        let Some(r) = self.references().current() else { return false };
         let grab = (point.0 - r.x, point.1 - r.y);
         let opposite = match hold {
             Hold::Corner(corner) => r.corners()[(corner + 2) % 4],
@@ -1231,36 +1320,36 @@ impl Mapper {
 
     /// Moves what the mouse has of the reference image to `point`.
     fn drag_reference(&mut self, point: (i32, i32), snap: bool) {
-        let Some(Drag::Reference { hold, grab, opposite, .. }) = self.drag else { return };
+        let Some(Drag::Reference { hold, grab, opposite, moved }) = self.drag else { return };
         self.repaint_reference();
+        let before = self.references().list.clone();
         let on_grid = |(x, y): (i32, i32)| if snap { (round_to_tile(x), round_to_tile(y)) } else { (x, y) };
         let Some(r) = self.references().current() else { return };
-        let before = r.rect();
+        let from = r.rect();
         match hold {
             Hold::Inside => (r.x, r.y) = on_grid((point.0 - grab.0, point.1 - grab.1)),
             Hold::Corner(corner) => r.resize(corner, opposite, on_grid(point)),
         }
-        let changed = r.rect() != before;
-        if let Some(Drag::Reference { moved, .. }) = &mut self.drag {
-            *moved |= changed;
+        if r.rect() != from && !moved {
+            self.record(Change::References(before));
+            if let Some(Drag::Reference { moved, .. }) = &mut self.drag {
+                *moved = true;
+            }
         }
         self.repaint_reference();
     }
 
     fn status(&self) -> Status {
         let (tileset, other_tileset) = (self.tileset_label.clone(), self.active_tileset() != 0);
-        let mut status = Status { selected: self.selected.len(), tileset, other_tileset, ..Default::default() };
+        let mut status = Status { open: self.map_id > 0, selected: self.selected.len(), tileset, other_tileset, ..Default::default() };
         let now = unsafe { GetTickCount() };
         status.note = self.note.as_ref().filter(|note| now.wrapping_sub(note.1) < NOTE_TIME).map(|note| note.0.clone());
+        status.can_redo = self.histories.get(&self.map_id).is_some_and(History::can_redo);
         if let Some(references) = self.references.get(&self.map_id) {
             status.references = references.list.len();
             status.references_shown = references.shown && !references.list.is_empty();
             if let Some(r) = references.selected.and_then(|i| references.list.get(i)) {
                 (status.reference_name, status.reference_opacity) = (r.file.clone(), Some(r.opacity));
-            }
-            if tool() == Tool::Reference {
-                (status.can_undo, status.can_redo) = (references.can_undo(), references.can_redo());
-                return status;
             }
         }
         let Some(map) = self.maps.get(&self.map_id) else { return status };
@@ -1269,7 +1358,6 @@ impl Mapper {
         groups.dedup();
         status.whole_group = groups.len() == 1 && groups[0] != 0;
         status.groups = groups.iter().filter(|&&g| g != 0).count();
-        (status.can_undo, status.can_redo) = (map.can_undo(), map.can_redo());
         match &self.drag {
             Some(Drag::Move { anchor, moved: true, .. }) => status.moving = map.sprites.get(*anchor).map(|s| (s.x, s.y)),
             Some(Drag::Area { .. }) => status.selecting = true,
@@ -1400,19 +1488,25 @@ impl Mapper {
         }
     }
 
-    fn items(&mut self, map_id: i32, names: &[String], flags: &[u16], shown: [bool; 2]) -> (Vec<Item>, Vec<Outline>, Vec<(i32, i32)>) {
-        if map_id != self.map_id {
-            self.map_id = map_id;
-            // The new map can have another tileset chosen.
-            crate::palette_view::redraw();
-            self.selected.clear();
-            self.hovered = None;
-            self.drag = None;
-            self.nudging = false;
-            if tool() == Tool::Reference {
-                TOOL.store(TOOL_BEFORE.load(Relaxed), Relaxed);
-            }
+    /// Works on map `map_id` from now on.
+    fn show_map(&mut self, map_id: i32) {
+        if map_id == self.map_id {
+            return;
         }
+        self.map_id = map_id;
+        // The new map can have another tileset chosen.
+        crate::palette_view::redraw();
+        self.selected.clear();
+        self.hovered = None;
+        self.drag = None;
+        self.nudging = false;
+        self.note = None;
+        if tool() == Tool::Reference {
+            TOOL.store(TOOL_BEFORE.load(Relaxed), Relaxed);
+        }
+    }
+
+    fn items(&mut self, map_id: i32, names: &[String], flags: &[u16], shown: [bool; 2]) -> (Vec<Item>, Vec<Outline>, Vec<(i32, i32)>) {
         self.ghost = None;
         self.shown = shown;
         if map_id <= 0 {
@@ -1484,7 +1578,7 @@ impl Mapper {
                 return false;
             }
             Some(Drag::Move { anchor, grab, from, moved, .. }) => {
-                let Some(map) = self.maps.get_mut(&self.map_id) else { return true };
+                let Some(map) = self.maps.get(&self.map_id) else { return true };
                 let (Some(&(_, ax, ay)), Some(sprite)) = (from.iter().find(|f| f.0 == *anchor), map.sprites.get(*anchor)) else { return true };
                 let (mut x, mut y) = (point.0 - grab.0, point.1 - grab.1);
                 if snap {
@@ -1495,11 +1589,10 @@ impl Mapper {
                 if (sprite.x, sprite.y) == (x, y) {
                     return true;
                 }
-                if !*moved {
-                    map.change();
-                    *moved = true;
-                }
                 let places: Vec<_> = from.iter().map(|&(i, fx, fy)| (i, fx + x - ax, fy + y - ay)).collect();
+                if !std::mem::replace(moved, true) {
+                    self.record_objects();
+                }
                 self.move_to(&places);
                 return true;
             }
@@ -1552,13 +1645,7 @@ impl Mapper {
     fn release(&mut self, done: bool) -> bool {
         match self.drag.take() {
             None => return false,
-            Some(Drag::Reference { moved, .. }) => {
-                if moved {
-                    self.save_references();
-                } else {
-                    self.references().no_change();
-                }
-            }
+            Some(Drag::Reference { moved: true, .. }) => self.save_references(),
             Some(Drag::Move { anchor, moved: false, deselect: true, .. }) if done => {
                 let unit = self.maps.get(&self.map_id).map(|m| unit_of(&m.sprites, anchor)).unwrap_or_default();
                 let selection = self.selected.iter().copied().filter(|i| !unit.contains(i)).collect();
@@ -1626,8 +1713,8 @@ impl Mapper {
         let (x, y) = place_at(point.0, point.1, snaps(keys.shift));
         let sprite = Sprite { x, y, width: brush.width, height: brush.height, group: 0, tileset, tiles: brush.tiles };
         let rect = sprite.rect();
+        self.record_objects();
         let map = self.map();
-        map.change();
         map.sprites.push(sprite);
         let index = map.sprites.len() - 1;
         self.select(vec![index]);
@@ -1697,8 +1784,8 @@ impl Mapper {
             unsafe { invalidate_frame(frame) };
         }
         self.hovered = None;
+        self.record_objects();
         let map = self.map();
-        map.change();
         for &i in selected.iter().rev() {
             if i >= map.sprites.len() {
                 continue;
@@ -1714,7 +1801,7 @@ impl Mapper {
     fn group(&mut self, join: bool) {
         self.nudging = false;
         let selected = self.selected.clone();
-        let Some(map) = self.maps.get_mut(&self.map_id) else {
+        let Some(map) = self.maps.get(&self.map_id) else {
             unsafe { MessageBeep(MB_ICONWARNING) };
             return;
         };
@@ -1727,7 +1814,7 @@ impl Mapper {
             return;
         }
         let group = if join { map.new_group() } else { 0 };
-        map.change();
+        self.record_objects();
         self.repaint_marks();
         let map = self.map();
         for &i in &selected {
@@ -1739,25 +1826,100 @@ impl Mapper {
         mark_modified();
     }
 
-    /// Undoes the last change of the current map, or when `back` is false
-    /// redoes the last undone.
-    fn undo(&mut self, back: bool) {
-        self.selected.clear();
-        self.hovered = None;
+    /// Undoes the last change of the current map, or with `back` false redoes
+    /// the last undone. False when there is none.
+    fn undo(&mut self, back: bool) -> bool {
         self.drag = None;
         self.nudging = false;
+        self.note = None;
         if self.map_id <= 0 {
-            return;
+            return false;
         }
-        let map = self.map();
-        if if back { map.undo() } else { map.redo() } {
-            let (before, after) = map.last_step(back);
-            let note = format!("{}: {}", if back { "Undone" } else { "Redone" }, describe(before, after));
-            self.note = Some((note, unsafe { GetTickCount() }));
-            mark_modified();
-            overlay::redraw();
-        } else {
-            unsafe { MessageBeep(MB_ICONWARNING) };
+        self.settle();
+        while let Some(change) = self.history().take(back) {
+            if let Some((other, did)) = self.swap(change, back) {
+                self.history().put_back(back, other);
+                self.note = Some((format!("{}: {did}", if back { "Undone" } else { "Redone" }), unsafe { GetTickCount() }));
+                mark_modified();
+                overlay::redraw();
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Puts things as `change` has them. Returns the change that takes that
+    /// back, and what the user had done, or did again with `back` false. None
+    /// when that is nothing.
+    fn swap(&mut self, change: Change, back: bool) -> Option<(Change, String)> {
+        let id = self.map_id;
+        match change {
+            Change::Objects(mut sprites) => {
+                self.selected.clear();
+                self.hovered = None;
+                let map = self.map();
+                std::mem::swap(&mut map.sprites, &mut sprites);
+                map.dirty = true;
+                let did = if back { describe(&map.sprites, &sprites) } else { describe(&sprites, &map.sprites) };
+                Some((Change::Objects(sprites), did))
+            }
+            Change::References(mut list) => {
+                let references = self.references();
+                references.swap(&mut list);
+                let did = if back { references::describe(&references.list, &list) } else { references::describe(&list, &references.list) };
+                self.save_references();
+                Some((Change::References(list), did))
+            }
+            Change::Tiles(mut tiles) => {
+                let mut none = Marks::new();
+                let marks = self.maps.get_mut(&id).map_or(&mut none, |m| &mut m.marks);
+                if crate::ruby::with_map_table(id, |table, size| tiles.swap(table, size, marks)) != Some(true) {
+                    crate::log!("map {id}: its tiles changed, so what the editor did is not undone");
+                    self.history().forget_editors();
+                    return None;
+                }
+                self.show_editors_change();
+                let did = format!("painted {}", tiles.what());
+                Some((Change::Tiles(tiles), did))
+            }
+            Change::Event { id: event, data } => {
+                let answer = run_ruby(&swap_event_code(event, data.as_deref()));
+                let answer = answer.map_err(|e| crate::log!("map {id}: event {event} could not go back: {e}")).ok()?;
+                let mut parts = answer.splitn(3, '/');
+                let (old, moved, name) = (parts.next()?, parts.next()?, parts.next()?);
+                let old = Some(old.to_string()).filter(|old| !old.is_empty());
+                if old == data {
+                    return None;
+                }
+                self.show_editors_change();
+                let did = match (if back { &data } else { &old }, if back { &old } else { &data }) {
+                    (None, _) => "added",
+                    (_, None) => "deleted",
+                    _ if moved == "1" => "moved",
+                    _ => "changed",
+                };
+                Some((Change::Event { id: event, data: old }, format!("{did} event {name}")))
+            }
+            Change::Start { who, place } => {
+                let [map, x, y] = place;
+                let code = format!("begin; s = position_base({who}); o = [s.start_map_id, s.start_x, s.start_y]; s.start_map_id, s.start_x, s.start_y = {map}, {x}, {y}; o.join(','); rescue Exception => e; '!' + e.message.to_s; end");
+                let old: Vec<i32> = run_ruby(&code).ok()?.split(',').filter_map(|n| n.parse().ok()).collect();
+                let old: [i32; 3] = old.try_into().ok()?;
+                if old == place {
+                    return None;
+                }
+                self.show_editors_change();
+                let what = ["player", "boat", "ship", "airship"].get(who as usize)?;
+                Some((Change::Start { who, place: old }, format!("moved the {what}'s start")))
+            }
+        }
+    }
+
+    /// Shows the map's tiles and events as they are now, and has the editor
+    /// save them.
+    fn show_editors_change(&self) {
+        if let (Some(build), Some(view)) = (overlay::build(), view()) {
+            unsafe { crate::native_undo::refresh(build, view, palette::document(view), self.map_id) };
         }
     }
 
@@ -1775,12 +1937,11 @@ impl Mapper {
             return false;
         }
         let (dx, dy) = arrow(key, tile);
-        let nudging = std::mem::replace(&mut self.nudging, true);
+        if !std::mem::replace(&mut self.nudging, true) {
+            self.record_objects();
+        }
         let selected = self.selected.clone();
         let map = self.map();
-        if !nudging {
-            map.change();
-        }
         let places: Vec<_> = selected.iter().filter_map(|&i| map.sprites.get(i).map(|s| (i, s.x + dx, s.y + dy))).collect();
         self.move_to(&places);
         true
@@ -1812,6 +1973,14 @@ fn hold_cursor(hold: Hold) -> usize {
         Hold::Corner(0 | 2) => IDC_SIZENWSE,
         Hold::Corner(_) => IDC_SIZENESW,
     }
+}
+
+/// The Ruby code that makes event `id` of the open map the one in `data`, or
+/// takes it off the map for None. Its value is what the event was, in the same
+/// form, whether it moved, and its name, with slashes between them.
+fn swap_event_code(id: i32, data: Option<&str>) -> String {
+    let new = data.map_or("nil".into(), |hex| format!("Marshal.load(['{hex}'].pack('H*'))"));
+    format!("begin; o = $data_events[{id}]; n = {new}; n ? $data_events[{id}] = n : $data_events.delete({id}); [o ? Marshal.dump(o).unpack('H*')[0] : '', o && n && [o.x, o.y] != [n.x, n.y] ? 1 : 0, (n || o).name].join('/'); rescue Exception => e; '!' + e.message.to_s; end")
 }
 
 /// What turned the sprites `before` into `after`, such as "moved 3 objects".
@@ -1996,6 +2165,8 @@ fn load(map_id: i32) -> MapSprites {
 /// images or regions (see sprites::signature). Maps with the tag get their
 /// regions checked in any case.
 fn save_all() {
+    // The save changes regions, which are not the user's to undo.
+    with(|m| m.settle());
     let maps: Vec<(i32, Vec<Sprite>, Option<Saved>, bool, Marks)> = with(|m| {
         let saved = |s: &MapSprites| Some(Saved { signature: s.signature.clone()?, blocked: s.blocked.clone() });
         m.maps.iter().filter(|(_, s)| s.error.is_none()).map(|(&id, s)| (id, s.sprites.clone(), saved(s), s.dirty, s.marks.clone())).collect()
@@ -2215,9 +2386,8 @@ mod tests {
         assert_eq!(selected(&mut m, &[0]), (0, false, false));
         assert_eq!(selected(&mut m, &[1, 2]), (1, true, false));
         assert_eq!(selected(&mut m, &[0, 1, 2]), (1, false, true));
-        assert!(!m.status().can_undo);
         m.group(true);
-        assert!(m.status().can_undo && m.status().whole_group);
+        assert!(m.status().whole_group);
     }
 
     #[test]

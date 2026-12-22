@@ -59,18 +59,23 @@ pub struct Build {
     /// The exception handler OnDraw pushes, the only address in the checked
     /// code that differs between the builds.
     on_draw_handler: u32,
-    /// Where the toolbar's last button, Playtest, ends, in toolbar client
-    /// pixels. The Workshop build has one more button before it.
-    pub toolbar_end: i32,
     /// The tile palette view's vtable, at the address it has when the exe
     /// loads at 0x400000. Its data moved by another amount than its code.
     pub palette_vtable: usize,
 }
 
 const BUILDS: [Build; 2] = [
-    Build { name: "Steam, with Workshop", code_shift: 0, on_draw_handler: 0x892c2f, toolbar_end: 759, palette_vtable: 0x9010fc },
-    Build { name: "Steam, original branch", code_shift: 0x29820, on_draw_handler: 0x85c3bf, toolbar_end: 733, palette_vtable: 0x8c5e8c },
+    Build { name: "Steam, with Workshop", code_shift: 0, on_draw_handler: 0x892c2f, palette_vtable: 0x9010fc },
+    Build { name: "Steam, original branch", code_shift: 0x29820, on_draw_handler: 0x85c3bf, palette_vtable: 0x8c5e8c },
 ];
+
+impl Build {
+    /// Where the running editor has the code that is at `addr` in the
+    /// Workshop build.
+    pub unsafe fn code(&self, addr: usize) -> usize {
+        patch::exe_addr(addr - self.code_shift)
+    }
+}
 
 /// The index in BUILDS of the running editor's build, once install finds it.
 static BUILD: AtomicUsize = AtomicUsize::new(usize::MAX);
@@ -221,13 +226,13 @@ pub unsafe fn install() -> bool {
         return false;
     };
     let build = &BUILDS[index];
-    let at = |addr: usize| patch::exe_addr(addr - build.code_shift);
-    let Some(on_draw_orig) = patch::detour(at(ON_DRAW), 5, on_draw as *const () as usize) else {
+    let Some(on_draw_orig) = patch::detour(build.code(ON_DRAW), 5, on_draw as *const () as usize) else {
         crate::log!("could not allocate the OnDraw detour, layers stay off");
         return false;
     };
     ORIG_ON_DRAW.store(on_draw_orig, Relaxed);
-    ORIG_DRAW_LAYER.store(patch::redirect_call(at(UPPER_LAYER_CALL), upper_layer_stub as *const () as usize), Relaxed);
+    ORIG_DRAW_LAYER.store(patch::redirect_call(build.code(UPPER_LAYER_CALL), upper_layer_stub as *const () as usize), Relaxed);
+    crate::native_undo::install(build);
     BUILD.store(index, Relaxed);
     crate::log!("editor build: {}", build.name);
     true
@@ -243,7 +248,7 @@ unsafe fn is_running(build: &Build) -> bool {
         (STRIP_ORIGIN, STRIP_ORIGIN_CODE),
         (TILE_SIZE_READ, TILE_SIZE_READ_CODE),
     ];
-    checks.iter().all(|&(addr, code)| patch::matches(patch::exe_addr(addr - build.code_shift), code))
+    checks.iter().chain(&crate::native_undo::CODE).all(|&(addr, code)| patch::matches(build.code(addr), code))
 }
 
 /// Repaints the map view and the toolbar buttons after the layers shown
@@ -320,10 +325,10 @@ unsafe fn prepare(view: *mut u8) -> Option<Paint> {
         let mut state = state.try_borrow_mut().ok()?;
         let read = state.refresh();
         let tagged = state.map_id > 0 && crate::mapper::uses_mapper(&state.note);
-        crate::mapper::set_tagged(tagged);
-        let passage = tagged && SHOW_PASSAGE.load(Relaxed);
         let size = (state.map_size.0 * 32, state.map_size.1 * 32);
-        let references = if tagged { crate::mapper::references(state.map_id, size) } else { None };
+        crate::mapper::show_map(state.map_id, size, tagged);
+        let passage = tagged && SHOW_PASSAGE.load(Relaxed);
+        let references = if tagged { crate::mapper::references(state.map_id) } else { None };
         if !(lower || upper || passage || references.is_some()) {
             return None;
         }

@@ -1,4 +1,4 @@
-// The sprites placed on a map, with undo, and their file,
+// The sprites placed on a map, and their file,
 // Data/ParallaxNNN.rvdata2, which Ruby reads and writes with Marshal like
 // the editor's own data:
 //
@@ -25,8 +25,6 @@ use crate::tileset::{is_star, placeable, Info, Tile, TILE};
 use std::collections::HashMap;
 
 const VERSION: i32 = 7;
-/// How many changes undo keeps per map.
-const UNDO_LIMIT: usize = 200;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sprite {
@@ -65,8 +63,6 @@ pub fn draw_order<'a>(sprites: impl IntoIterator<Item = &'a Sprite>) -> Vec<usiz
 pub struct MapSprites {
     /// In the order they were placed.
     pub sprites: Vec<Sprite>,
-    undo: Vec<Vec<Sprite>>,
-    redo: Vec<Vec<Sprite>>,
     /// Changed since the last save.
     pub dirty: bool,
     /// The signature in the map's file, None when there is no file.
@@ -88,50 +84,9 @@ impl MapSprites {
         MapSprites { sprites, ..Default::default() }
     }
 
-    /// Records the sprites as they are, to undo the change about to happen.
-    pub fn change(&mut self) {
-        self.undo.push(self.sprites.clone());
-        if self.undo.len() > UNDO_LIMIT {
-            self.undo.remove(0);
-        }
-        self.redo.clear();
-        self.dirty = true;
-    }
-
-    /// Undoes the last change. False when there is none.
-    pub fn undo(&mut self) -> bool {
-        let Some(sprites) = self.undo.pop() else { return false };
-        self.redo.push(std::mem::replace(&mut self.sprites, sprites));
-        self.dirty = true;
-        true
-    }
-
-    /// The sprites before and after the change that `undo` took back last, or
-    /// with `back` false, that `redo` brought back.
-    pub fn last_step(&self, back: bool) -> (&[Sprite], &[Sprite]) {
-        let other = if back { &self.redo } else { &self.undo }.last().map_or(&[][..], |s| s.as_slice());
-        if back { (&self.sprites, other) } else { (other, &self.sprites) }
-    }
-
-    pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
-    }
-
-    pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
-    }
-
     /// A group number no sprite has.
     pub fn new_group(&self) -> u32 {
         self.sprites.iter().map(|s| s.group).max().unwrap_or(0) + 1
-    }
-
-    /// Redoes the last change undone. False when there is none.
-    pub fn redo(&mut self) -> bool {
-        let Some(sprites) = self.redo.pop() else { return false };
-        self.undo.push(std::mem::replace(&mut self.sprites, sprites));
-        self.dirty = true;
-        true
     }
 }
 
@@ -297,23 +252,5 @@ mod tests {
         assert!(change(0, 5, 0xf));
         assert!(change(12, 5, 0xf));
         assert_eq!(signature(&[], &sets), "");
-    }
-
-    #[test]
-    fn undo_and_redo_step_through_changes() {
-        let mut map = MapSprites::new(vec![sprite(0)]);
-        map.change();
-        map.sprites.push(sprite(1));
-        map.change();
-        map.sprites[0].x = 9;
-        assert!(map.undo());
-        assert_eq!(map.sprites, [sprite(0), sprite(1)]);
-        assert!(map.undo());
-        assert_eq!(map.sprites, [sprite(0)]);
-        assert!(!map.undo());
-        assert!(map.redo());
-        assert_eq!(map.sprites, [sprite(0), sprite(1)]);
-        map.change();
-        assert!(!map.redo());
     }
 }

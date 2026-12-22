@@ -1,5 +1,6 @@
 // F2 shows or hides the layers below the player, F3 those above it, F4 all
-// layers. The hook takes these keys in the editor's main window before the
+// layers. Ctrl+Y and Ctrl+Shift+Z redo; the editor has a key for Undo and none
+// for that. The hook takes these keys in the editor's main window before the
 // editor sees them. Dialogs, such as the script editor, keep their own F3.
 // The mapper gets the keys first, for its mode.
 
@@ -7,6 +8,9 @@ use crate::overlay;
 use crate::sys::*;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::Ordering::Relaxed;
+
+const KEY_Y: usize = 0x59;
+const KEY_Z: usize = 0x5a;
 
 /// Installs the keyboard hook on the calling thread, the editor's UI thread.
 pub unsafe fn install() {
@@ -27,8 +31,16 @@ unsafe fn on_key(msg: &mut MSG) {
         msg.message = WM_NULL;
         return;
     }
+    if msg.message != WM_KEYDOWN || overlay::in_dialog(msg.hwnd) {
+        return;
+    }
+    if key_down(VK_CONTROL) && (msg.wparam == KEY_Y || msg.wparam == KEY_Z && key_down(VK_SHIFT)) {
+        crate::mapper::undo(false);
+        msg.message = WM_NULL;
+        return;
+    }
     // Bit 30 of lParam is set for auto-repeat.
-    if msg.message != WM_KEYDOWN || msg.lparam & (1 << 30) != 0 || overlay::in_dialog(msg.hwnd) {
+    if msg.lparam & (1 << 30) != 0 {
         return;
     }
     let (flag, what) = match msg.wparam {

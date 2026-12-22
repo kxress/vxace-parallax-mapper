@@ -5,6 +5,7 @@
 use crate::fog_image::Pixels;
 use crate::sys::*;
 use std::cell::RefCell;
+use std::sync::OnceLock;
 
 /// Colors, as 0xRRGGBB.
 pub const TEXT: u32 = 0x1e395b;
@@ -451,9 +452,63 @@ fn bounds(points: &[Point], width: f32) -> (f32, f32, f32, f32) {
     (min(|p| p.0), min(|p| p.1), max(|p| p.0), max(|p| p.1))
 }
 
+/// The side of the editor's toolbar icons.
+const NATIVE: usize = 16;
+/// The file with the editor's images, the number of the one with the
+/// toolbar's icons side by side, and the place of Undo in it.
+const IMAGES: &str = "RPGVXAceENU.dll";
+const TOOLBAR_IMAGE: usize = 5002;
+const UNDO_ICON: usize = 7;
+
+/// The editor's Undo icon, as rows of 0xAARRGGBB, or None when it is not
+/// there.
+unsafe fn native_undo_icon() -> Option<Vec<u32>> {
+    let bitmap = LoadImageW(GetModuleHandleW(wide(IMAGES).as_ptr()), TOOLBAR_IMAGE as *const u16, IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION);
+    let mut dib: DIBSECTION = core::mem::zeroed();
+    let size = core::mem::size_of::<DIBSECTION>() as i32;
+    if bitmap.is_null() || GetObjectW(bitmap, size, &mut dib as *mut _ as *mut _) != size {
+        return None;
+    }
+    let (width, height) = (dib.bm.bm_width as usize, dib.bm.bm_height as usize);
+    let fits = dib.bm.bm_bits_pixel == 32 && height == NATIVE && width >= (UNDO_ICON + 1) * NATIVE;
+    let pixels = fits.then(|| {
+        // Its rows go from the bottom up.
+        let row = |y: usize| core::slice::from_raw_parts((dib.bm.bm_bits as *const u32).add((height - 1 - y) * width + UNDO_ICON * NATIVE), NATIVE);
+        (0..NATIVE).flat_map(|y| row(y).to_vec()).collect()
+    });
+    DeleteObject(bitmap);
+    pixels
+}
+
+/// `icon`, one of the editor's, facing the other way. Its shadow stays below
+/// it on the right, like those of the others.
+fn mirrored(icon: &[u32]) -> Vec<u32> {
+    let solid = |x: usize, y: usize| icon[y * NATIVE + NATIVE - 1 - x] >> 24 == 0xff;
+    let shadow = icon.iter().copied().find(|p| (1..0xff).contains(&(p >> 24))).unwrap_or(0);
+    let pixel = |(x, y): (usize, usize)| match () {
+        _ if solid(x, y) => icon[y * NATIVE + NATIVE - 1 - x],
+        _ if x > 0 && y > 0 && solid(x - 1, y - 1) => shadow,
+        _ => 0,
+    };
+    (0..NATIVE * NATIVE).map(|i| pixel((i % NATIVE, i / NATIVE))).collect()
+}
+
 /// Draws `icon` with its top left corner at (`x`, `y`), faint when `on` is
 /// false.
 pub fn icon(canvas: &mut Canvas, icon: Icon, x: i32, y: i32, on: bool) {
+    static REDO: OnceLock<Option<Vec<u32>>> = OnceLock::new();
+    if icon == Icon::Redo {
+        if let Some(image) = REDO.get_or_init(|| unsafe { native_undo_icon() }.map(|undo| mirrored(&undo))) {
+            for (i, &pixel) in image.iter().enumerate() {
+                let alpha = (pixel >> 24) as f32 / 255.0 * if on { 1.0 } else { 0.5 };
+                // The editor's own icons are a pixel lower than the others.
+                if let Some(p) = canvas.pixel(x + (i % NATIVE) as i32, y + 1 + (i / NATIVE) as i32) {
+                    *p = mix(*p, pixel & 0xff_ffff, alpha);
+                }
+            }
+            return;
+        }
+    }
     let mut p = Pen { canvas, x: x as f32, y: y as f32, alpha: if on { 1.0 } else { 0.3 } };
     match icon {
         Icon::Paint => {
@@ -567,6 +622,15 @@ impl Canvas {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mirrored_icon_keeps_its_shadow_on_the_right() {
+        let mut icon = vec![0; NATIVE * NATIVE];
+        // A pixel at (3, 5) with its shadow.
+        (icon[5 * NATIVE + 3], icon[6 * NATIVE + 4]) = (0xff12_3456, 0x4200_0011);
+        let found: Vec<(usize, u32)> = mirrored(&icon).into_iter().enumerate().filter(|p| p.1 != 0).collect();
+        assert_eq!(found, [(5 * NATIVE + 12, 0xff12_3456), (6 * NATIVE + 13, 0x4200_0011)]);
+    }
 
     #[test]
     fn long_names_are_cut_to_fit() {

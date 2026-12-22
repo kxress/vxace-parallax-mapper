@@ -1,11 +1,11 @@
 // The mapper's buttons on the editor's toolbar, right after its last button.
 // In maps that do not use the mapper, they show the layers below and above
 // the player, and start to use it. In the others, the mapper's tools and
-// commands take the place of that last one.
+// commands take the place of that last one. Redo is beside the editor's Undo.
 //
-// They are a window of this DLL placed on the toolbar: the toolbar's own
+// They are two windows of this DLL placed on the toolbar: the toolbar's own
 // buttons are saved to the registry, which the Steam editor shares, so none
-// are added there.
+// are added there. native.rs moves those after Undo to make room for Redo.
 
 use crate::mapper::{self, Status, Tool};
 use crate::native;
@@ -16,13 +16,10 @@ use std::cell::{Cell, RefCell};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
-/// The toolbar's control ID, AFX_IDW_TOOLBAR.
-const TOOLBAR_ID: i32 = 59392;
-const TOOLBAR_CLASS: &str = "BCGPToolBar:";
 const CLASS_NAME: &str = "VxAceParallaxMapperButtons";
 
 // The layout copies the toolbar's, in its client area: the buttons start
-// where its last button, Playtest, ends (see overlay::Build); a separator is
+// where its last button, Playtest, ends; a separator is
 // 2 pixels wide with 3 on each side; buttons are 26 by 24 pixels, side by
 // side, with the icon 5 pixels in from the button's left and 4 below the
 // toolbar's top.
@@ -111,7 +108,7 @@ const ITEMS: [Item; 14] = [
     item(Command::Tool(Tool::Select), Some(Icon::Select), "Select", true, "Select (S)\nClick an object to select it and drag to move it.\nDrag from empty ground for a rectangle, or with Alt for a lasso."),
     item(Command::Mapper, None, "Mapper", true, "All the mapper's commands, and help"),
     item(Command::Snap, Some(Icon::Grid), "Snap", false, "Snap to grid (G)\nWhat you place or move lines up with the map's grid.\nHold Shift to do the opposite."),
-    item(Command::Redo, Some(Icon::Redo), "", false, "Redo a change to objects or reference images (Ctrl+Y)\nThe editor's Undo takes back what you did with the tool in use."),
+    item(Command::Redo, Some(Icon::Redo), "", false, "Redo (Ctrl+Y)"),
     item(Command::Group, Some(Icon::Group), "Group", false, "Group (Ctrl+G)\nJoins the selected objects, so that they are selected and moved together."),
     item(Command::Ungroup, Some(Icon::Ungroup), "Ungroup", false, "Ungroup (Ctrl+Shift+G)\nMakes the selected group separate objects again."),
     item(Command::Done, Some(Icon::Done), "Done", true, "Done (Esc)\nBack to the tool from before."),
@@ -124,6 +121,9 @@ fn item_of(command: Command) -> &'static Item {
 /// The buttons, in groups with a line between them. Those of the tool in use
 /// come last, so that the others stay where they are.
 fn groups(s: &Status) -> Vec<Vec<Command>> {
+    if !s.open {
+        return Vec::new();
+    }
     if !s.tagged {
         return vec![vec![Command::Below, Command::Above], vec![Command::Use]];
     }
@@ -134,9 +134,9 @@ fn groups(s: &Status) -> Vec<Vec<Command>> {
     ];
     match s.tool {
         Tool::Paint => {}
-        Tool::Reference => groups.push(vec![Command::Snap, Command::Redo, Command::Done]),
+        Tool::Reference => groups.push(vec![Command::Snap, Command::Done]),
         _ => {
-            let mut own = vec![Command::Snap, Command::Redo];
+            let mut own = vec![Command::Snap];
             if s.can_group() {
                 own.push(Command::Group);
             } else if s.groups > 0 {
@@ -164,47 +164,61 @@ struct Layout {
 }
 
 /// Places the buttons for `s` in at most `width` pixels. Labels go away
-/// first, then the last buttons, which the menu also has.
+/// first, then the last buttons, but never the menu, which has them all.
 fn layout(s: &Status, width: i32, text_width: impl Fn(&str) -> i32) -> Layout {
-    let mut result = Layout::default();
-    for level in 0..4 {
-        let mut l = Layout::default();
-        let mut x = 0;
-        for group in groups(s) {
-            l.separators.push(x + SEPARATOR_PAD);
-            x += SEPARATOR_W;
-            for command in group {
-                let item = item_of(command);
-                let labeled = !item.label.is_empty()
-                    && match level {
-                        0 => true,
-                        1 => item.kept,
-                        // The rest have icons.
-                        2 => item.icon.is_none(),
-                        _ => false,
-                    };
-                let w = match (command, labeled) {
-                    (Command::ReferencePanel, _) => ARROW_W,
-                    (Command::Mapper, true) => 6 + text_width(item.label) + 2 + ICON,
-                    (Command::Mapper, false) => ICON + 4,
-                    (_, true) => ICON_LEFT + ICON + 4 + text_width(item.label) + 6,
-                    (_, false) => ICON_LEFT * 2 + ICON,
-                };
-                l.buttons.push(Button { command, x, w, labeled });
-                x += w;
-            }
-        }
-        l.width = x + SEPARATOR_PAD;
-        result = l;
-        if result.width <= width {
-            return result;
+    let mut groups = groups(s);
+    for level in 0..3 {
+        let l = place(&groups, level, &text_width);
+        if l.width <= width {
+            return l;
         }
     }
-    result.buttons.retain(|b| b.x + b.w <= width);
-    let end = result.buttons.last().map_or(0, |b| b.x + b.w);
-    result.separators.retain(|&x| x < end);
-    result.width = end;
-    result
+    loop {
+        let l = place(&groups, 3, &text_width);
+        let last = groups.iter_mut().rev().find(|g| g.iter().any(|&c| c != Command::Mapper));
+        match last {
+            Some(group) if l.width > width => _ = group.pop(),
+            _ => return l,
+        }
+    }
+}
+
+/// Places the buttons of `groups`, with fewer labels for a higher `level`.
+fn place(groups: &[Vec<Command>], level: usize, text_width: impl Fn(&str) -> i32) -> Layout {
+    let mut l = Layout::default();
+    let mut x = 0;
+    for group in groups.iter().filter(|g| !g.is_empty()) {
+        l.separators.push(x + SEPARATOR_PAD);
+        x += SEPARATOR_W;
+        for &command in group {
+            let item = item_of(command);
+            let labeled = !item.label.is_empty()
+                && match level {
+                    0 => true,
+                    1 => item.kept,
+                    // The rest have icons.
+                    2 => item.icon.is_none(),
+                    _ => false,
+                };
+            let w = match (command, labeled) {
+                (Command::ReferencePanel, _) => ARROW_W,
+                (Command::Mapper, true) => 6 + text_width(item.label) + 2 + ICON,
+                (Command::Mapper, false) => ICON + 4,
+                (_, true) => ICON_LEFT + ICON + 4 + text_width(item.label) + 6,
+                (_, false) => ICON_LEFT * 2 + ICON,
+            };
+            l.buttons.push(Button { command, x, w, labeled });
+            x += w;
+        }
+    }
+    l.width = x + SEPARATOR_PAD;
+    l
+}
+
+/// The layout of the window beside Undo.
+fn redo_layout() -> Layout {
+    let width = ICON_LEFT * 2 + ICON;
+    Layout { buttons: vec![Button { command: Command::Redo, x: 0, w: width, labeled: false }], separators: Vec::new(), width }
 }
 
 fn enabled(command: Command, s: &Status) -> bool {
@@ -286,8 +300,13 @@ fn frame(canvas: &mut Canvas, left: i32, width: i32, white: f32) {
     }
 }
 
+/// The window after the last button, and the one with Redo.
 static WINDOW: AtomicUsize = AtomicUsize::new(0);
+static REDO: AtomicUsize = AtomicUsize::new(0);
 static TIPS: AtomicUsize = AtomicUsize::new(0);
+/// The toolbar, and its procedure before this one.
+static TOOLBAR: AtomicUsize = AtomicUsize::new(0);
+static TOOLBAR_PROC: AtomicUsize = AtomicUsize::new(0);
 static GAVE_UP: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
@@ -310,51 +329,99 @@ pub unsafe fn install() {
 /// editor makes a new toolbar.
 unsafe extern "system" fn on_message(code: i32, wparam: usize, lparam: isize) -> isize {
     if code == HC_ACTION && wparam == PM_REMOVE && !GAVE_UP.load(Relaxed) {
-        let hwnd = (*(lparam as *const MSG)).hwnd;
-        let _ = catch_unwind(AssertUnwindSafe(|| add_to_toolbar(hwnd)));
+        let _ = catch_unwind(AssertUnwindSafe(|| add_to_toolbar()));
     }
     CallNextHookEx(core::ptr::null_mut(), code, wparam, lparam)
 }
 
-unsafe fn add_to_toolbar(hwnd: HWND) {
+unsafe fn add_to_toolbar() {
     let window = WINDOW.load(Relaxed) as HWND;
-    if hwnd.is_null() || (!window.is_null() && IsWindow(window) != 0) {
+    if !window.is_null() && IsWindow(window) != 0 {
         return;
     }
-    let (Some(toolbar), Some(build)) = (native::child(GetAncestor(hwnd, GA_ROOT), TOOLBAR_ID, TOOLBAR_CLASS), overlay::build()) else { return };
+    let Some(toolbar) = native::toolbar() else { return };
     let mut client = RECT::default();
     GetClientRect(toolbar, &mut client);
     let class = wide(CLASS_NAME);
-    let window = CreateWindowExW(
-        WS_EX_NOPARENTNOTIFY,
-        class.as_ptr(),
-        core::ptr::null(),
-        WS_CHILD | WS_VISIBLE,
-        build.toolbar_end,
-        0,
-        0,
-        client.bottom,
-        toolbar,
-        core::ptr::null_mut(),
-        crate::self_module(),
-        core::ptr::null(),
-    );
-    if window.is_null() {
+    let create = |width: i32| {
+        CreateWindowExW(
+            WS_EX_NOPARENTNOTIFY,
+            class.as_ptr(),
+            core::ptr::null(),
+            WS_CHILD | WS_VISIBLE,
+            0,
+            0,
+            width,
+            client.bottom,
+            toolbar,
+            core::ptr::null_mut(),
+            crate::self_module(),
+            core::ptr::null(),
+        )
+    };
+    let redo = redo_layout();
+    let windows = [create(redo.width), create(0)];
+    if windows.contains(&core::ptr::null_mut()) {
         GAVE_UP.store(true, Relaxed);
         crate::log!("could not add the buttons to toolbar {:x}", toolbar as usize);
         return;
     }
-    WINDOW.store(window as usize, Relaxed);
+    REDO.store(windows[0] as usize, Relaxed);
+    WINDOW.store(windows[1] as usize, Relaxed);
     TIPS.store(0, Relaxed);
-    crate::log!("buttons {:x} on toolbar {:x}", window as usize, toolbar as usize);
+    let button = RECT { left: 0, top: 0, right: redo.width, bottom: BUTTON_H };
+    add_tips(windows[0], &[(button, item_of(Command::Redo).tip)]);
+    TOOLBAR.store(toolbar as usize, Relaxed);
+    TOOLBAR_PROC.store(SetWindowLongW(toolbar, GWL_WNDPROC, toolbar_proc as *const () as usize as i32) as u32 as usize, Relaxed);
+    crate::log!("buttons {:x} and {:x} on toolbar {:x}", windows[0] as usize, windows[1] as usize, toolbar as usize);
+    arrange();
     update();
 }
 
+/// The editor lays its toolbar out again when it changes size, and shows it
+/// right after.
+unsafe extern "system" fn toolbar_proc(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> isize {
+    if [WM_PAINT, WM_MOUSEMOVE, WM_LBUTTONDOWN].contains(&msg) {
+        let _ = catch_unwind(AssertUnwindSafe(|| arrange()));
+    }
+    let result = CallWindowProcW(TOOLBAR_PROC.load(Relaxed), hwnd, msg, wparam, lparam);
+    if [WM_SIZE, WM_WINDOWPOSCHANGED].contains(&msg) {
+        let _ = catch_unwind(AssertUnwindSafe(|| arrange()));
+    }
+    result
+}
+
+/// Puts Redo right after the editor's Undo, and the other buttons after its
+/// last one.
+unsafe fn arrange() {
+    let Some((undo_end, end)) = native::make_room(redo_layout().width) else { return };
+    let toolbar = TOOLBAR.load(Relaxed) as HWND;
+    for (window, left) in [(&REDO, undo_end), (&WINDOW, end)] {
+        let window = window.load(Relaxed) as HWND;
+        if left_of(window, toolbar) != left {
+            SetWindowPos(window, core::ptr::null_mut(), left, 0, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+}
+
+/// Where `window` starts in `toolbar`.
+unsafe fn left_of(window: HWND, toolbar: HWND) -> i32 {
+    let mut origin = POINT::default();
+    ClientToScreen(toolbar, &mut origin);
+    let mut rect = RECT::default();
+    GetWindowRect(window, &mut rect);
+    rect.left - origin.x
+}
+
 unsafe fn current_layout(hwnd: HWND, s: &Status) -> Layout {
-    let mut toolbar = RECT::default();
-    GetClientRect(GetParent(hwnd), &mut toolbar);
+    if hwnd as usize == REDO.load(Relaxed) {
+        return redo_layout();
+    }
+    let toolbar = GetParent(hwnd);
+    let mut client = RECT::default();
+    GetClientRect(toolbar, &mut client);
     let c = Canvas::new(1, 1);
-    layout(s, toolbar.right - overlay::build().map_or(0, |b| b.toolbar_end), |t| c.text_width(t, Font::Normal))
+    layout(s, client.right - left_of(hwnd, toolbar), |t| c.text_width(t, Font::Normal))
 }
 
 /// Shows the buttons and the status bar as things are now, if that changed.
@@ -375,6 +442,7 @@ pub fn update() {
         if LAST.with(|last| last.borrow_mut().replace(status.clone())) != Some(status) {
             place_tips(hwnd, &l);
             InvalidateRect(hwnd, core::ptr::null(), 0);
+            InvalidateRect(REDO.load(Relaxed) as HWND, core::ptr::null(), 0);
         }
     }
 }
@@ -527,20 +595,20 @@ mod tests {
     }
 
     fn selecting() -> Status {
-        Status { tagged: true, tool: Tool::Select, selected: 2, ..Default::default() }
+        Status { open: true, tagged: true, tool: Tool::Select, selected: 2, ..Default::default() }
     }
 
     #[test]
     fn a_map_without_the_mapper_has_three_buttons() {
-        let l = layout(&Status::default(), 1000, text_width);
+        let l = layout(&Status { open: true, ..Default::default() }, 1000, text_width);
         assert_eq!(commands(&l), [Command::Below, Command::Above, Command::Use]);
+        assert!(layout(&Status::default(), 1000, text_width).buttons.is_empty());
     }
 
     #[test]
     fn what_all_tools_share_stays_where_it_is() {
         let of = |tool| layout(&Status { tool, ..selecting() }, 1000, text_width);
         let paint = of(Tool::Paint);
-        assert!(!commands(&paint).contains(&Command::Redo));
         for tool in [Tool::Place, Tool::Select, Tool::Lasso, Tool::Reference] {
             assert!(paint.buttons.iter().zip(&of(tool).buttons).all(|(a, b)| (a.command, a.x) == (b.command, b.x)));
         }
@@ -549,7 +617,7 @@ mod tests {
         assert_eq!(commands(&of(Tool::Select)).last(), Some(&Command::Group));
         let group = Status { groups: 1, whole_group: true, ..selecting() };
         assert_eq!(commands(&layout(&group, 1000, text_width)).last(), Some(&Command::Ungroup));
-        assert_eq!(commands(&layout(&Status { selected: 1, ..selecting() }, 1000, text_width)).last(), Some(&Command::Redo));
+        assert_eq!(commands(&layout(&Status { selected: 1, ..selecting() }, 1000, text_width)).last(), Some(&Command::Snap));
     }
 
     #[test]
@@ -558,9 +626,10 @@ mod tests {
         assert_eq!((labels(1000), labels(420), labels(350), labels(300)), (5, 3, 1, 0));
         let narrow = layout(&selecting(), 230, text_width);
         assert!(commands(&narrow).contains(&Command::Mapper) && !commands(&narrow).contains(&Command::Group));
-        for width in [150, 230, 340, 420, 1000] {
+        for width in [60, 150, 187, 230, 340, 420, 1000] {
             let l = layout(&selecting(), width, text_width);
             assert!(l.width <= width && l.buttons.windows(2).all(|w| w[0].x + w[0].w <= w[1].x), "{width}");
+            assert!(commands(&l).contains(&Command::Mapper), "{width}");
         }
     }
 
@@ -568,11 +637,11 @@ mod tests {
     #[test]
     #[ignore]
     fn preview_toolbar() {
-        let paint = Status { tagged: true, shown: (true, true), ..Default::default() };
+        let paint = Status { open: true, tagged: true, shown: (true, true), ..Default::default() };
         let place = Status { tool: Tool::Place, references: 1, references_shown: true, ..paint.clone() };
         let group = Status { tool: Tool::Select, selected: 3, groups: 1, whole_group: true, can_redo: true, ..paint.clone() };
         let rows = [
-            (Status { shown: (true, true), ..Default::default() }, 1000, Some(Command::Use)),
+            (Status { tagged: false, ..paint.clone() }, 1000, Some(Command::Use)),
             (paint.clone(), 1000, None),
             (place.clone(), 1000, Some(Command::ReferencePanel)),
             (group.clone(), 1000, None),

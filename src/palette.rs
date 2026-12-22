@@ -42,7 +42,7 @@ pub struct Brush {
 }
 
 /// The document of map view `view`, the C++ object.
-unsafe fn document(view: *const u8) -> *mut u8 {
+pub unsafe fn document(view: *const u8) -> *mut u8 {
     *(view.add(VIEW_DOCUMENT) as *const *mut u8)
 }
 

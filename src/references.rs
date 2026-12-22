@@ -19,7 +19,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub const FOLDER: &str = ".references";
-const UNDO_LIMIT: usize = 100;
 /// The smallest width a picture can get, in map pixels.
 const MIN_WIDTH: i32 = 16;
 pub const OPACITY: std::ops::RangeInclusive<u8> = 5..=100;
@@ -96,41 +95,13 @@ pub struct References {
     pub list: Vec<Reference>,
     pub shown: bool,
     pub selected: Option<usize>,
-    undo: Vec<Vec<Reference>>,
-    redo: Vec<Vec<Reference>>,
 }
 
 impl References {
-    /// Records the pictures as they are, to undo the change about to happen.
-    pub fn change(&mut self) {
-        self.undo.push(self.list.clone());
-        if self.undo.len() > UNDO_LIMIT {
-            self.undo.remove(0);
-        }
-        self.redo.clear();
-    }
-
-    /// Forgets the last `change`, as nothing changed after all.
-    pub fn no_change(&mut self) {
-        self.undo.pop();
-    }
-
-    pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
-    }
-
-    pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
-    }
-
-    /// Undoes the last change, or with `back` false redoes it. False when
-    /// there is none.
-    pub fn undo(&mut self, back: bool) -> bool {
-        let (from, to) = if back { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
-        let Some(list) = from.pop() else { return false };
-        to.push(std::mem::replace(&mut self.list, list));
+    /// Exchanges the pictures for `list`.
+    pub fn swap(&mut self, list: &mut Vec<Reference>) {
+        std::mem::swap(&mut self.list, list);
         self.selected = self.selected.filter(|&i| i < self.list.len()).or(self.list.len().checked_sub(1));
-        true
     }
 
     pub fn current(&mut self) -> Option<&mut Reference> {
@@ -152,6 +123,20 @@ impl References {
         };
         self.list.iter().rposition(inside).map(|i| (i, Hold::Inside))
     }
+}
+
+/// What turned the pictures `before` into `after`, such as "moved a reference
+/// image".
+pub fn describe(before: &[Reference], after: &[Reference]) -> String {
+    let differs = |what: fn(&Reference) -> (i32, i32)| before.iter().zip(after).any(|(a, b)| what(a) != what(b));
+    let did = match before.len().cmp(&after.len()) {
+        std::cmp::Ordering::Less => "added a reference image",
+        std::cmp::Ordering::Greater => "removed a reference image",
+        _ if differs(|r| (r.width, 0)) => "resized a reference image",
+        _ if differs(|r| (r.x, r.y)) => "moved a reference image",
+        _ => "changed the opacity of a reference image",
+    };
+    did.to_string()
 }
 
 fn index_file(map_id: i32) -> PathBuf {
@@ -303,17 +288,6 @@ mod tests {
         references.selected = Some(0);
         assert_eq!(references.hit((203, 98), 6), Some((0, Hold::Corner(2))));
         assert_eq!(references.hit((203, 98), 1), Some((1, Hold::Inside)));
-    }
-
-    #[test]
-    fn undo_brings_back_a_removed_picture() {
-        let mut references = References { list: vec![wide(0, 0, 200)], selected: Some(0), ..Default::default() };
-        references.change();
-        references.list.clear();
-        references.selected = None;
-        assert!(references.undo(true) && references.list.len() == 1 && references.selected == Some(0));
-        assert!(!references.undo(true));
-        assert!(references.undo(false) && references.list.is_empty() && references.selected.is_none());
     }
 
     #[test]

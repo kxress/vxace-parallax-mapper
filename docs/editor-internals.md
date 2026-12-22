@@ -36,11 +36,28 @@ The map view scrolls in screen pixels: map pixel = (client point + `GetScrollPos
 
 The editor's menus, toolbar and keys send `WM_COMMAND` to the main window: 6012 to 6014 for the Map, Event and Region modes, 6021 to 6025 for the drawing tools, 57643 for Undo and 57632 for Delete.
 
-How a button looks comes from handlers in MFC message maps, in the exe's `.rdata`. An entry is six numbers: `WM_COMMAND`, -1 (`CN_UPDATE_COMMAND_UI`), the first and the last command, 0x41 and the handler. The five drawing tools share one. The DLL puts its own functions there, which light Undo and Delete for objects and keep the drawing tools dark while one of its tools is on. A handler gets a `CCmdUI`, whose vtable starts with `Enable` and `SetCheck`.
+How a button looks comes from handlers in MFC message maps, in the exe's `.rdata`. An entry is six numbers: `WM_COMMAND`, -1 (`CN_UPDATE_COMMAND_UI`), the first and the last command, 0x41 and the handler. The five drawing tools share one. The DLL puts its own functions there, which light Undo when the DLL's history is not empty, light Delete for objects, and keep the drawing tools dark while one of its tools is on. A handler gets a `CCmdUI`, whose vtable starts with `Enable` and `SetCheck`. Its field `+0x14` is the toolbar's C++ object.
+
+A toolbar has a list of its buttons at `+0xb90` (CObList: the head is at `+4`; a node holds next, prev and button). A button has its command at `+0x8`, a 1 at `+0xc` when it is a separator, and its RECT in the toolbar at `+0x34`. The editor uses that RECT to paint a button, to find the button under a click and to highlight it. It works the RECTs out again when the toolbar changes size, and gives them to a tooltip window. The DLL moves the buttons after Undo 26 pixels to the right, with their tooltips, to make room for Redo. The toolbar's icons are bitmap 5002 of `RPGVXAceENU.dll`, 16 pixels wide each; Undo is the eighth icon.
 
 The status bar has four panes: one at the left that the editor never writes in, the map's name and size, and the coordinates and the name of the event in Event mode. `WM_SETTEXT` to the status bar sets the first. The editor clears it when a menu closes.
 
 While the user drags in the palette, the editor scrolls it on a timer, by where the real mouse is.
+
+## Undo
+
+The map view has an undo list at `+0xb030`. In the list, a CArray is at `+4` (data at `+8`, count at `+0xc`) and the map's ID at `+0x18`. It keeps 16 entries of 12 bytes: kind, data and the number of a Ruby variable. Saving empties it. There is no redo. Four functions add to it:
+
+| Function | Kind | Arguments | Data |
+|---|---|---|---|
+| 0x5003c0 | 0 | the map's Table before the change, and its size in bytes | a copy of the Table |
+| 0x500430 | 1 | the ID of an event that changed, moved or was deleted; `$data_um_event` has the event from before that | the ID; the event goes to `$data_undo<n>` |
+| 0x500490 | 2 | the ID of a new event | the ID |
+| 0x5004f0 | 3 | who starts (0 player, 1 boat, 2 ship, 3 airship), map, x, y before the change | the four numbers |
+
+A stroke adds its entry when the mouse button goes up. Generate Dungeon adds one before it changes the map. The DLL's functions take the place of these four for the main map view, so the view's own list stays empty.
+
+0x5000c0 empties the list when the view gets a map, including after OK in Map Properties and after Shift Map. The view's Undo, 0x4e7070, undoes the last entry, reads the events again and repaints; with an empty list it only reads the events again and repaints. The document has a BOOL for each map at `+0xff8 + id * 4`. The editor saves the maps where it is 1. Undo does not set it.
 
 ## Save
 
@@ -53,7 +70,7 @@ Save Project is `WM_COMMAND` 57603 (Ctrl+S). The editor's data lives in Ruby, an
 5. `save_data($data_maps[id], 'Data/Map%03d.rvdata2')` for each map changed since the last save
 6. `$data_maps.delete(id)` for each other map
 
-Painting tiles changes the map's Table directly, without Ruby. A change that Ruby makes in the same Table shows in the editor on the next paint. Saving empties the editor's undo history. The high byte of layer 3 is the cell's region, and the low bits are the shadow. The editor's Ruby helpers, such as `rpgvx_load` and `rpgvx_save`, are one string in the exe, starting `def rm_iv`.
+Painting tiles changes the map's Table directly, without Ruby. A change that Ruby makes in the same Table shows in the editor on the next paint. The high byte of layer 3 is the cell's region, and the low bits are the shadow. The editor's Ruby helpers, such as `rpgvx_load` and `rpgvx_save`, are one string in the exe, starting `def rm_iv`.
 
 The DLL reads Tables, such as a tileset's flags, by asking Ruby for `table._dump(0).unpack('H*')[0]`, and writes one with `Table._load([hex].pack('H*'))`. A dump is five 32-bit integers (number of dimensions, x, y and z sizes, element count), then the elements as 16-bit integers, all little endian. Element (x, y, z) is at (z * ysize + y) * xsize + x.
 

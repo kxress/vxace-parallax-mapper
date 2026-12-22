@@ -1,17 +1,17 @@
 // What the status bar says while one of the mapper's tools is on: what is
-// going on, and the keys that nobody would guess. Nothing in Paint map, which
-// is the editor as it always was.
+// going on, and the keys that nobody would guess. With the editor's own tools
+// it only names what was undone or redone, which can be anywhere on the map.
 
 use crate::mapper::{objects, Brush, Status, Tool};
 
 const BETWEEN: &str = "   |   ";
 
 pub fn text(s: &Status) -> String {
-    if !s.tagged || s.tool == Tool::Paint {
-        return String::new();
-    }
     if let Some(note) = &s.note {
         return note.clone();
+    }
+    if !s.tagged || s.tool == Tool::Paint {
+        return String::new();
     }
     let grid = if s.snap { "Shift: off the grid" } else { "Shift: on the grid" };
     let mut parts: Vec<String> = Vec::new();
@@ -75,11 +75,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn says_nothing_while_the_editor_paints() {
-        let status = Status { tagged: true, note: Some("Undone: placed 1 object".into()), ..Default::default() };
-        assert_eq!(text(&status), "");
-        assert_eq!(text(&Status { tool: Tool::Place, ..status.clone() }), "Undone: placed 1 object");
-        assert_eq!(text(&Status { tool: Tool::Place, tagged: false, ..status }), "");
+    fn says_only_what_was_undone_while_the_editor_paints() {
+        assert_eq!(text(&Status { tagged: true, ..Default::default() }), "");
+        assert_eq!(text(&Status { tool: Tool::Place, ..Default::default() }), "");
+        let status = Status { note: Some("Undone: painted tiles".into()), ..Default::default() };
+        assert_eq!(text(&status), "Undone: painted tiles");
+        assert_eq!(text(&Status { tool: Tool::Place, tagged: true, ..status }), "Undone: painted tiles");
     }
 
     #[test]

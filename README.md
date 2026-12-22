@@ -70,8 +70,6 @@ To paint on the grid again, click the editor's pencil or any of its other tools,
 
 A blue outline shows what a click would select, and an orange frame goes around a group.
 
-The editor's **Undo** button and Ctrl+Z take back what you did with the kind of tool in use: objects with the mapper's tools, and painted tiles with the editor's. The editor can't redo painted tiles, so **Redo** is only for objects and reference images.
-
 The arrow beside the palette's E tab chooses another tileset for new objects, and the palette has an orange frame then. You can place objects from it on any map. An object goes by the star and passage settings of the tileset it came from. The map keeps its own tileset: the palette goes back to it when you paint on the grid, and after a right click copies a map tile. In another tileset, tab A has only the tiles of A5.
 
 To place an object that doesn't fill a rectangle, leave tiles out of the selection. Select the rectangle around the object, then right-click the tiles you don't want in the palette, or drag over them with the right button. Do it again to put them back. A new selection has all its tiles. The editor's own drawing tools skip the left out tiles too, and leave the map as it was there.
@@ -95,6 +93,14 @@ depth: 100
 ```
 
 Saving a map whose objects changed replaces these blocks and images. It also replaces them after a change to the tileset's image names, or to the star or passage of a tile the objects use. An edit to a tileset's image file doesn't count. To draw the layers again after one, move an object and move it back, then save. A layer with no tiles gets neither image nor block, and its old image is deleted. Edit the objects in the editor, not the images or the blocks.
+
+## Undo and redo
+
+The mapper replaces the editor's undo and puts a **Redo** button beside **Undo**. **Undo** takes back the last thing you did on the map, and **Redo** brings it back. That covers objects, reference images, tiles, shadows, regions, events and starting positions, with any tool, and also in maps without the tag. The status bar says what each step was.
+
+Each map keeps its last 200 changes until you close the project. Saving does not clear them. The editor by itself keeps 16, can't redo, and forgets them when you save or open another map.
+
+Shifting a map or changing its size can't be undone. After that, only the earlier changes to objects and reference images can be undone.
 
 ## Trace an image
 
