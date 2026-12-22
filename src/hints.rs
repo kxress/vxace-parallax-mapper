@@ -15,7 +15,12 @@ pub fn text(s: &Status) -> String {
     let grid = if s.snap { "Shift: off the grid" } else { "Shift: on the grid" };
     let mut parts: Vec<String> = Vec::new();
     let mut add = |part: &str| parts.push(part.to_string());
-    if s.tool == Tool::Reference {
+    if s.shown == (false, false) && s.tool != Tool::Reference {
+        // The user may want them hidden, but then no object shows.
+        for part in ["Both layers are hidden", "F2: show below the player", "F3: show above the player"] {
+            add(part);
+        }
+    } else if s.tool == Tool::Reference {
         add(&s.reference_name);
         for part in ["Drag: move", "Corner: resize", grid, "Arrows: 1 pixel", "Esc: done"] {
             add(part);
@@ -84,13 +89,16 @@ mod tests {
 
     #[test]
     fn follows_what_can_be_done() {
-        let placing = Status { tagged: true, tool: Tool::Place, brush: Brush::Tiles(3, 5), ..Default::default() };
+        let shown = Status { tagged: true, shown: (true, true), ..Default::default() };
+        let placing = Status { tool: Tool::Place, brush: Brush::Tiles(3, 5), ..shown.clone() };
         assert!(text(&placing).starts_with("Placing 3 \u{d7} 5 tiles   |   Shift: on the grid"));
         assert!(text(&Status { snap: true, ..placing.clone() }).contains("Shift: off the grid"));
         assert!(text(&Status { other_tileset: true, tileset: "010: Snow".into(), ..placing.clone() }).starts_with("Placing 3 \u{d7} 5 tiles from 010: Snow"));
         assert!(!text(&Status { brush: Brush::Tiles(1, 1), ..placing.clone() }).contains("leave it out"));
+        assert!(text(&Status { shown: (false, false), ..placing.clone() }).starts_with("Both layers are hidden"));
+        assert!(text(&Status { shown: (false, true), ..placing.clone() }).starts_with("Placing"));
         assert!(text(&Status { brush: Brush::Autotile, ..placing }).contains("F5"));
-        let two = Status { tagged: true, tool: Tool::Select, selected: 2, ..Default::default() };
+        let two = Status { tool: Tool::Select, selected: 2, ..shown };
         assert!(text(&two).starts_with("2 objects   |   Ctrl+G: group"));
         let group = Status { groups: 1, whole_group: true, ..two };
         assert!(text(&group).starts_with("Group of 2   |   Ctrl+Shift+G: ungroup"));

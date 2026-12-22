@@ -447,10 +447,6 @@ pub fn set_tool(tool: Tool) {
         unsafe { SendMessageW(frame, WM_COMMAND, EDITOR_MAP_MODE, 0) };
         SENDING.store(false, Relaxed);
     }
-    if !matches!(tool, Tool::Paint | Tool::Reference) && overlay::shown() == (false, false) {
-        // With both layers hidden, placing would show nothing.
-        overlay::show(true, true);
-    }
     if tool == Tool::Reference {
         with(|m| m.show_references(true));
     }
