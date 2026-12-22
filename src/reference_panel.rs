@@ -1,6 +1,6 @@
 // The strip under the toolbar's Reference button: how the selected reference
-// image shows. It is as high as a row of the toolbar, so that the map stays in
-// view, and does not grow with the number of images. Two of its buttons open a
+// image shows. It is a single row, so that the map stays in view, and does not
+// grow with the number of images. Two of its buttons open a
 // box under them, one at a time: the list of images, and where the selected one
 // goes. The strip closes when the user clicks anywhere else.
 
@@ -18,32 +18,32 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::sync::Arc;
 
 const CLASS_NAME: &str = "VxAceParallaxMapperReferences";
-const PAD: i32 = 4;
+const PAD: i32 = 6;
 /// The strip's controls, and the strip around them.
-const CONTROL: i32 = 22;
+const CONTROL: i32 = 26;
 const STRIP_H: i32 = CONTROL + 2 * PAD;
 /// The size of an image's small picture.
-const THUMB: (i32, i32) = (28, 18);
+const THUMB: (i32, i32) = (34, 20);
 /// A line between groups, with the space around it.
-const LINE_W: i32 = 9;
+const LINE_W: i32 = 13;
 /// The strip's controls, from the left, with their widths. None is a line.
 const STRIP: [Option<(Part, i32)>; 8] = [
-    Some((Part::Images, 146)),
-    Some((Part::Add, 24)),
+    Some((Part::Images, 164)),
+    Some((Part::Add, 28)),
     None,
-    Some((Part::Blend, 78)),
-    Some((Part::Opacity, 118)),
+    Some((Part::Blend, 88)),
+    Some((Part::Opacity, 136)),
     None,
-    Some((Part::Position, 35)),
-    Some((Part::Move, 24)),
+    Some((Part::Position, 42)),
+    Some((Part::Move, 28)),
 ];
-const SPACE: i32 = 2;
+const SPACE: i32 = 4;
 /// Without images the strip has one button and says what it is for.
-const ADD_W: i32 = 106;
+const ADD_W: i32 = 112;
 const ABOUT: &str = "Images to trace over. Not in the game.";
 /// The list of images.
-const LIST_W: i32 = 230;
-const ROW: i32 = 24;
+const LIST_W: i32 = 252;
+const ROW: i32 = 30;
 /// What aligns the image: the sides, then the top and bottom. A line is
 /// between them.
 const ALIGNS: [(Align, Icon, &str); 6] = [
@@ -54,7 +54,7 @@ const ALIGNS: [(Align, Icon, &str); 6] = [
     (Align::Middle, Icon::AlignMiddle, "Center on the map vertically"),
     (Align::Bottom, Icon::AlignBottom, "Align with the bottom edge of the map"),
 ];
-const ALIGN_W: i32 = 24;
+const ALIGN_W: i32 = 30;
 /// Under those, what is used too seldom to know by an icon alone.
 const FITS: [(Part, Icon, &str); 2] = [(Part::Actual, Icon::Actual, "Original size"), (Part::Cover, Icon::Cover, "Cover map")];
 const POSITION_W: i32 = 6 * ALIGN_W + LINE_W + 2 * PAD;
@@ -96,7 +96,7 @@ fn layout(images: usize, open: Option<Part>) -> Layout {
     if images == 0 {
         l.parts.push((Part::Add, (PAD, PAD, ADD_W, CONTROL)));
         // The text is measured when it is drawn. This is its room.
-        l.boxes.push((0, 0, PAD + ADD_W + 8 + ABOUT.len() as i32 * 6, STRIP_H));
+        l.boxes.push((0, 0, PAD + ADD_W + 10 + ABOUT.len() as i32 * 6, STRIP_H));
         return l;
     }
     let mut x = PAD;
@@ -107,7 +107,7 @@ fn layout(images: usize, open: Option<Part>) -> Layout {
                 x += w + SPACE;
             }
             None => {
-                l.lines.push((x + (LINE_W - SPACE) / 2, PAD + 2, 1, CONTROL - 4));
+                l.lines.push((x + (LINE_W - SPACE) / 2, PAD + 3, 1, CONTROL - 6));
                 x += LINE_W;
             }
         }
@@ -121,7 +121,7 @@ fn layout(images: usize, open: Option<Part>) -> Layout {
             // The topmost image comes first.
             for (row, i) in (0..images).rev().enumerate() {
                 let y = top + PAD + row as i32 * ROW;
-                l.parts.push((Part::Remove(i), (LIST_W - PAD - 24, y, 24, ROW)));
+                l.parts.push((Part::Remove(i), (LIST_W - PAD - 28, y + 2, 26, ROW - 4)));
                 l.parts.push((Part::Image(i), (PAD, y, LIST_W - 2 * PAD, ROW)));
             }
             l.boxes.push((0, top, LIST_W, images as i32 * ROW + 2 * PAD));
@@ -131,15 +131,15 @@ fn layout(images: usize, open: Option<Part>) -> Layout {
             let mut x = left + PAD;
             for (i, (align, _, _)) in ALIGNS.into_iter().enumerate() {
                 if i == 3 {
-                    l.lines.push((x + LINE_W / 2, top + PAD + 2, 1, CONTROL - 4));
+                    l.lines.push((x + LINE_W / 2, top + PAD + 3, 1, CONTROL - 6));
                     x += LINE_W;
                 }
                 l.parts.push((Part::Align(align), (x, top + PAD, ALIGN_W, CONTROL)));
                 x += ALIGN_W;
             }
-            let mut y = top + PAD + CONTROL + 3;
+            let mut y = top + PAD + CONTROL + 5;
             l.lines.push((left + PAD, y, POSITION_W - 2 * PAD, 1));
-            y += 4;
+            y += 6;
             for (part, _, _) in FITS {
                 l.parts.push((part, (left + PAD, y, POSITION_W - 2 * PAD, CONTROL)));
                 y += CONTROL;
@@ -207,7 +207,7 @@ fn named(c: &mut Canvas, image: &Image, (x, y, w, h): Area) {
     if let Some(picture) = &image.image {
         thumbnail(c, picture, (x, y + (h - THUMB.1) / 2, THUMB.0, THUMB.1));
     }
-    let left = THUMB.0 + 7;
+    let left = THUMB.0 + 9;
     let name = ui::fit(&image.name, w - left, |t| c.text_width(t, Font::Normal));
     c.text(x + left, y + h / 2, &name, Font::Normal, if image.image.is_some() { ui::TEXT } else { ui::TEXT_OFF });
 }
@@ -232,7 +232,7 @@ fn render(images: &[Image], look: &Look, hover: Option<Part>, pressed: Option<Pa
         c.fill(x, y, w, h, 0xb7cbe6);
     }
     if images.is_empty() {
-        c.text(PAD + ADD_W + 8, STRIP_H / 2, ABOUT, Font::Normal, ui::TEXT_SOFT);
+        c.text(PAD + ADD_W + 10, STRIP_H / 2, ABOUT, Font::Normal, ui::TEXT_SOFT);
     }
     for &(part, area) in l.parts.iter().rev() {
         let (x, y, w, h) = area;
@@ -242,55 +242,59 @@ fn render(images: &[Image], look: &Look, hover: Option<Part>, pressed: Option<Pa
         match part {
             Part::Blend => {
                 button(&mut c, area, over, pressed == Some(part));
-                c.text(x + 7, middle, look.blend.name(), Font::Normal, ui::TEXT);
-                icons::draw(&mut c, Icon::More, x + w - 18, icon_y, true);
+                c.text(x + 9, middle, look.blend.name(), Font::Normal, ui::TEXT);
+                icons::draw(&mut c, Icon::More, x + w - 20, icon_y, true);
             }
             Part::Opacity => {
-                c.fill(x, y, w, h, if over { 0xdcb679 } else { 0x9db9de });
-                c.fill(x + 1, y + 1, w - 2, h - 2, 0xffffff);
+                button(&mut c, area, false, false);
+                c.round_rect(x as f32 + 1.0, y as f32 + 1.0, w as f32 - 2.0, h as f32 - 2.0, 2.0, 0xffffff, 0xffffff);
                 let filled = (w - 2) * look.opacity as i32 / 100;
-                c.gradient(x + 1, y + 1, filled, h - 2, 0xd9eafd, 0xb1d1f6);
+                c.round_rect(x as f32 + 1.0, y as f32 + 1.0, filled.max(4) as f32, h as f32 - 2.0, 2.0, 0xdcebfd, 0xaecff5);
+                if over {
+                    c.round_frame(x as f32, y as f32, w as f32, h as f32, 3.0, 0xdcb679);
+                }
                 let percent = format!("{}%", look.opacity);
-                let left = x + w - 7 - c.text_width(&percent, Font::Normal);
+                let left = x + w - 9 - c.text_width(&percent, Font::Normal);
                 // The edge of the filled part leaves the words readable.
-                let on_text = x + filled > left - 2 || x + filled < x + 8 + c.text_width("Opacity", Font::Normal);
-                for (top, high) in if on_text { [(1, 3), (h - 4, 3)] } else { [(1, h - 2), (1, 0)] } {
+                let on_text = x + filled > left - 3 || x + filled < x + 11 + c.text_width("Opacity", Font::Normal);
+                for (top, high) in if on_text { [(2, 3), (h - 5, 3)] } else { [(2, h - 4), (2, 0)] } {
                     c.fill(x + filled, y + top, 1, high, ui::EDGE);
                 }
-                c.text(x + 7, middle, "Opacity", Font::Normal, ui::TEXT);
+                c.text(x + 9, middle, "Opacity", Font::Normal, ui::TEXT);
                 c.text(left, middle, &percent, Font::Normal, ui::TEXT);
             }
             Part::Images => {
-                flat(&mut c, area, over, down);
+                button(&mut c, area, over, down);
                 if let Some(image) = look.selected.and_then(|i| images.get(i)) {
-                    named(&mut c, image, (x + 3, y, w - 3 - 16, h));
+                    named(&mut c, image, (x + 4, y, w - 4 - 21, h));
                 }
-                icons::draw(&mut c, Icon::More, x + w - 15, icon_y, true);
+                icons::draw(&mut c, Icon::More, x + w - 20, icon_y, true);
             }
             Part::Image(i) => {
                 if look.selected == Some(i) || over || hover == Some(Part::Remove(i)) {
                     let (fill, edge) = if look.selected == Some(i) { (0xffe2b0, 0xdcb679) } else { (0xfff6e4, 0xf0dcb8) };
-                    c.fill(x, y, w, h, edge);
-                    c.fill(x + 1, y + 1, w - 2, h - 2, fill);
+                    let (left, top, wide, high) = (x as f32, y as f32 + 1.0, w as f32, h as f32 - 2.0);
+                    c.round_rect(left, top, wide, high, 3.0, fill, fill);
+                    c.round_frame(left, top, wide, high, 3.0, edge);
                 }
-                named(&mut c, &images[i], (x + 4, y, w - 4 - 28, h));
+                named(&mut c, &images[i], (x + 5, y, w - 5 - 32, h));
             }
             Part::Remove(i) => {
                 if look.selected == Some(i) || over || hover == Some(Part::Image(i)) {
-                    flat(&mut c, (x, y + 1, w, h - 2), over, down);
-                    icons::draw(&mut c, Icon::Delete, x + 4, icon_y, true);
+                    flat(&mut c, area, over, down);
+                    icons::draw(&mut c, Icon::Delete, x + 5, icon_y, true);
                 }
             }
             Part::Add if images.is_empty() => {
                 button(&mut c, area, over, down);
-                icons::draw(&mut c, Icon::AddPicture, x + 5, icon_y, true);
-                c.text(x + 26, middle, "Add image...", Font::Normal, ui::TEXT);
+                icons::draw(&mut c, Icon::AddPicture, x + 7, icon_y, true);
+                c.text(x + 29, middle, "Add image...", Font::Normal, ui::TEXT);
             }
             Part::Actual | Part::Cover => {
                 flat(&mut c, area, over, down);
                 if let Some(&(_, icon, name)) = FITS.iter().find(|f| f.0 == part) {
-                    icons::draw(&mut c, icon, x + 4, icon_y, true);
-                    c.text(x + 27, middle, name, Font::Normal, ui::TEXT);
+                    icons::draw(&mut c, icon, x + 7, icon_y, true);
+                    c.text(x + 31, middle, name, Font::Normal, ui::TEXT);
                 }
             }
             Part::Add | Part::Move | Part::Position | Part::Align(_) => {
@@ -301,9 +305,9 @@ fn render(images: &[Image], look: &Look, hover: Option<Part>, pressed: Option<Pa
                     Part::Align(align) => ALIGNS.iter().find(|a| a.0 == align).map_or(Icon::AlignLeft, |a| a.1),
                     _ => Icon::Position,
                 };
-                icons::draw(&mut c, icon, x + 4, icon_y, true);
+                icons::draw(&mut c, icon, x + if part == Part::Position { 6 } else { (w - 16) / 2 }, icon_y, true);
                 if part == Part::Position {
-                    icons::draw(&mut c, Icon::More, x + w - 15, icon_y, true);
+                    icons::draw(&mut c, Icon::More, x + w - 18, icon_y, true);
                 }
             }
         }
