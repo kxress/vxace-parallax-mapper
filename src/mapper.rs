@@ -178,9 +178,6 @@ struct Mapper {
     hovered: Option<usize>,
     /// The brush under the mouse, as the last paint drew it.
     ghost: Option<Sprite>,
-    /// The blocked cells of the current map where the user painted another
-    /// region, as of the last `read_regions`.
-    painted_over: BTreeSet<Cell>,
     /// The layers the last paint showed, below and above the player.
     shown: [bool; 2],
     /// The arrows moved the selected sprite since the last other change, so
@@ -243,9 +240,6 @@ pub struct Status {
     /// The layers shown, below and above the player.
     pub shown: (bool, bool),
     pub blocked: bool,
-    /// How many cells the sprites cover with an X but do not block, because
-    /// the user painted a region there.
-    pub painted_over: usize,
 }
 
 impl Status {
@@ -721,7 +715,6 @@ impl Mapper {
         status.whole_group = groups.len() == 1 && groups[0] != 0;
         status.groups = groups.iter().filter(|&&g| g != 0).count();
         (status.can_undo, status.can_redo) = (map.can_undo(), map.can_redo());
-        status.painted_over = self.painted_over.len();
         match &self.drag {
             Some(Drag::Move { anchor, moved: true, .. }) => status.moving = map.sprites.get(*anchor).map(|s| (s.x, s.y)),
             Some(Drag::Area { .. }) => status.selecting = true,
@@ -845,7 +838,6 @@ impl Mapper {
         if map_id != self.map_id {
             self.map_id = map_id;
             self.selected.clear();
-            self.painted_over.clear();
             self.hovered = None;
             self.drag = None;
             self.nudging = false;
@@ -1424,7 +1416,7 @@ fn run_ruby(code: &str) -> Result<String, String> {
 /// Saves map `id`'s sprites, `list`: their images, fog blocks and file when
 /// they or the tileset changed since `saved`, then the regions of the cells
 /// they block when the map has the tag. `saved` is None when the sprites
-/// changed. `marks` is what the mapper did to the map's regions.
+/// changed. `marks` are the map's, see regions.rs.
 fn save_map(id: i32, list: &[Sprite], saved: Option<Saved>, marks: &mut Marks) -> Result<Saved, String> {
     let info = run_ruby(&format!(
         "begin; m = $data_maps[{id}] || load_data(sprintf('Data/Map%03d.rvdata2', {id})); t = $data_tilesets[m.tileset_id]; [m.width, m.height, m.note.to_s.downcase.include?('{TAG}') ? 1 : 0, t.flags._dump(0).unpack('H*')[0], t.tileset_names.join('|')].join(','); rescue Exception => e; '!' + e.message.to_s; end"
@@ -1542,9 +1534,9 @@ fn read_cells(id: i32, cells: &BTreeSet<Cell>) -> Result<HashMap<Cell, i32>, Str
 /// as the editor paints on it. True when `marks` changed.
 fn mark_regions(id: i32, blocked: &[Cell], marks: &mut Marks) -> Result<bool, String> {
     let blocked: BTreeSet<Cell> = blocked.iter().copied().collect();
-    let regions = read_cells(id, &blocked.iter().copied().chain(marks.cells()).collect())?;
+    let found = read_cells(id, &blocked.iter().copied().chain(marks.keys().copied()).collect())?;
     let before = with(|m| m.maps.get(&id).map(|s| s.saved_marks.clone())).unwrap_or_default();
-    let changes = marks.update(&blocked, |cell| regions.get(&cell).copied());
+    let changes = regions::update(marks, &blocked, |cell| found.get(&cell).copied());
     if !changes.is_empty() {
         let list: Vec<[i32; 3]> = changes.iter().map(|&([x, y], region)| [x as i32, y as i32, region]).collect();
         run_ruby(&format!(
@@ -1552,49 +1544,10 @@ fn mark_regions(id: i32, blocked: &[Cell], marks: &mut Marks) -> Result<bool, St
             map_code(id)
         ))?;
         let set = changes.iter().filter(|c| c.1 == BLOCK_REGION).count();
-        crate::log!("map {id}: {set} cells got region {BLOCK_REGION}, {} got theirs back, {} are painted over", changes.len() - set, marks.painted.len());
+        crate::log!("map {id}: {set} cells got region {BLOCK_REGION}, {} got theirs back", changes.len() - set);
         overlay::redraw();
     }
     Ok(*marks != before)
-}
-
-/// Finds where the user painted regions over blocked cells of map `id`, the
-/// open one. Call it now and then while the map shows.
-pub fn read_regions(id: i32, flags: &[u16], width: usize, height: usize) {
-    let Some((mut marks, blocked)) = with(|m| {
-        let map = m.maps.get(&id)?;
-        let all: Vec<&Sprite> = map.sprites.iter().collect();
-        let blocked = passage::blocked(&all, flags, width, height, |id| m.tileset.is_sparse(id));
-        Some((map.marks.clone(), cells_where(&blocked, width).collect::<BTreeSet<Cell>>()))
-    }) else {
-        return;
-    };
-    let Ok(regions) = read_cells(id, &marks.cells().collect()) else { return };
-    let region = |cell: Cell| regions.get(&cell).copied();
-    marks.forget_free(&blocked, region);
-    let painted_over = marks.painted_over(&blocked, region);
-    with(|m| {
-        if let Some(map) = m.maps.get_mut(&id) {
-            map.marks = marks;
-        }
-        m.painted_over = painted_over;
-    });
-}
-
-/// The blocked cells of the open map that do not block the player, because
-/// the user painted a region there.
-pub fn painted_over() -> BTreeSet<Cell> {
-    with(|m| m.painted_over.clone())
-}
-
-/// Has the next save block the cells that the user painted over.
-pub fn block_again() {
-    with(|m| {
-        let cells = std::mem::take(&mut m.painted_over);
-        m.map().marks.block_again(&cells);
-    });
-    mark_modified();
-    overlay::redraw();
 }
 
 #[cfg(test)]
