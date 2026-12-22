@@ -12,7 +12,8 @@ pub const TEXT_SOFT: u32 = 0x5b7494;
 pub const TEXT_OFF: u32 = 0x9aabc0;
 pub const BORDER: u32 = 0x7f9dc4;
 pub const INK: u32 = 0x27486f;
-pub const BLUE: u32 = 0x5b9bdf;
+/// Where the opacity bar ends.
+pub const EDGE: u32 = 0x3f74b5;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Font {
@@ -234,17 +235,6 @@ impl Canvas {
 
     pub fn round_frame(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, color: u32) {
         self.shape((x, y, x + w, y + h), |_| color, |px, py| (round_distance(px, py, x + 0.5, y + 0.5, w - 1.0, h - 1.0, r)).abs() - 0.5);
-    }
-
-    /// A slider `w` pixels wide with its left at `x`, at `part` of its way.
-    pub fn slider(&mut self, x: i32, middle: i32, w: i32, part: f32, on: bool) {
-        let (x, middle, w) = (x as f32, middle as f32, w as f32);
-        let knob = x + 6.0 + (w - 12.0) * part;
-        let (fill, edge) = if on { (BLUE, INK) } else { (0xc3cfdd, TEXT_OFF) };
-        self.round_rect(x, middle - 2.0, w, 4.0, 2.0, 0xb3c6de, 0xcddbec);
-        self.round_rect(x, middle - 2.0, knob - x, 4.0, 2.0, fill, fill);
-        self.round_rect(knob - 6.0, middle - 7.0, 12.0, 14.0, 4.0, edge, edge);
-        self.round_rect(knob - 5.0, middle - 6.0, 10.0, 12.0, 3.0, 0xffffff, 0xdfe9f6);
     }
 
     pub fn text_width(&self, text: &str, which: Font) -> i32 {

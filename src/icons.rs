@@ -31,6 +31,7 @@ pub enum Icon {
     AlignTop,
     AlignMiddle,
     AlignBottom,
+    Position,
     /// The small arrow of a button that opens something.
     More,
     /// The editor's Map mode.
@@ -39,11 +40,11 @@ pub enum Icon {
     Delete,
 }
 
-const ALL: [Icon; 26] = {
+const ALL: [Icon; 27] = {
     use Icon::*;
     [
         Mode, Place, Select, Lasso, Snap, Group, Ungroup, Done, Below, Above, Blocked, Picture, AddPicture, Cover, Actual, Move, AlignLeft, AlignCenter,
-        AlignRight, AlignTop, AlignMiddle, AlignBottom, More, Map, Redo, Delete,
+        AlignRight, AlignTop, AlignMiddle, AlignBottom, Position, More, Map, Redo, Delete,
     ]
 };
 
