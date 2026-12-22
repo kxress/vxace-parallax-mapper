@@ -36,7 +36,7 @@ use crate::regions::{self, Cell, Marks};
 use crate::passage::{self, Table};
 use crate::sprites::{self, draw_order, MapSprites, Sprite};
 use crate::sys::*;
-use crate::tileset::{Tile, Tileset, TILE};
+use crate::tileset::{Info, Tile, Tilesets, TILE};
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -165,7 +165,12 @@ struct Mapper {
     maps: HashMap<i32, MapSprites>,
     /// The map the map view shows, as of its last paint.
     map_id: i32,
-    tileset: Tileset,
+    tilesets: Tilesets,
+    /// The tileset the palette shows for each map, while its tool is not
+    /// Paint. Maps that are not here use their own.
+    chosen: HashMap<i32, u32>,
+    /// The number and name of the tileset the palette shows.
+    tileset_label: String,
     /// The selected sprites of the current map. A group is either all in it
     /// or not at all.
     selected: Vec<usize>,
@@ -240,6 +245,10 @@ pub struct Status {
     /// The layers shown, below and above the player.
     pub shown: (bool, bool),
     pub blocked: bool,
+    /// The number and name of the tileset the palette shows, and whether it
+    /// is another than the map's.
+    pub tileset: String,
+    pub other_tileset: bool,
 }
 
 impl Status {
@@ -256,10 +265,10 @@ pub fn status() -> Status {
     let view = VIEW.load(Relaxed) as *const u8;
     if !view.is_null() {
         status.brush = unsafe {
-            match palette::brush(view) {
+            match palette::brush(view, status.other_tileset) {
                 _ if palette::region_mode(view) => Brush::Region,
                 None => Brush::None,
-                Some(b) if with(|m| b.tiles.iter().flatten().any(|&id| m.tileset.draws(id))) => Brush::Tiles(b.width, b.height),
+                Some(b) if with(|m| m.draws(&b)) => Brush::Tiles(b.width, b.height),
                 Some(_) => Brush::Autotile,
             }
         };
@@ -302,7 +311,72 @@ pub fn set_tool(tool: Tool) {
         // With both layers hidden, placing would show nothing.
         overlay::show(true, true);
     }
+    // Paint shows the map's own tileset.
+    crate::palette_view::redraw();
     overlay::redraw();
+}
+
+/// True when the palette shows another tileset than the map's.
+pub fn other_tileset() -> bool {
+    with(|m| m.active_tileset() != 0)
+}
+
+/// Draws the part of the active tileset that the palette shows in tab
+/// `tab`, scrolled by `scroll` pixels, on `target`.
+pub fn draw_palette(target: &mut Pixels, tab: i32, scroll: (i32, i32)) {
+    with(|m| {
+        let tileset = m.tilesets.get(m.active_tileset());
+        let rows = scroll.1 / T..=(scroll.1 + target.height as i32) / T;
+        for (row, col) in rows.flat_map(|row| (0..8).map(move |col| (row, col))) {
+            if let Some(id) = palette::id_at(tab, col, row) {
+                tileset.draw_in_palette(target, (col * T - scroll.0) as i64, (row * T - scroll.1) as i64, id);
+            }
+        }
+    })
+}
+
+/// Opens the menu that chooses the tileset for new sprites.
+pub unsafe fn tileset_menu(owner: HWND, at: POINT) {
+    let map_id = with(|m| m.map_id);
+    // Only tilesets with tiles that sprites hold: A5 and B to E.
+    let code = format!("(o = $data_maps[{map_id}].tileset_id; [o] + $data_tilesets.compact.select {{ |t| t.id == o || t.tileset_names[4..8].any? {{ |n| !n.empty? }} }}.map {{ |t| '%d %03d: %s' % [t.id, t.id, t.name] }}).join(10.chr)");
+    let answer = crate::ruby::get_string(&code).unwrap_or_default();
+    let mut lines = answer.lines();
+    let own: u32 = lines.next().and_then(|l| l.parse().ok()).unwrap_or(0);
+    let mut sets: Vec<(u32, String)> = lines.filter_map(|l| l.split_once(' ')).filter_map(|(id, text)| Some((id.parse().ok()?, text.to_string()))).collect();
+    // The map's own comes first.
+    sets.sort_by_key(|s| s.0 != own);
+    let current = with(|m| m.active_tileset());
+    let mut entries: Vec<(String, bool)> = sets.iter().map(|(id, text)| (if *id == own { format!("{text} (this map's)") } else { text.clone() }, true)).collect();
+    entries.insert(1.min(entries.len()), (String::new(), false));
+    let checked = sets.iter().position(|s| s.0 == if current == 0 { own } else { current }).map(|i| i + (i > 0) as usize);
+    let entries: Vec<(&str, bool)> = entries.iter().map(|(text, on)| (text.as_str(), *on)).collect();
+    let Some(chosen) = popup_menu(owner, at, &entries, checked) else { return };
+    if let Some((id, text)) = sets.get(chosen - (chosen > 1) as usize) {
+        crate::log!("tileset {text}");
+        use_tileset(if *id == own { 0 } else { *id });
+    }
+}
+
+/// Has the palette show tileset `id`, or the map's own for 0.
+fn use_tileset(id: u32) {
+    with(|m| {
+        if id == 0 {
+            m.chosen.remove(&m.map_id);
+        } else {
+            m.chosen.insert(m.map_id, id);
+        }
+        m.read_tilesets();
+        m.refresh_ghost();
+    });
+    crate::palette_view::redraw();
+    crate::strip::update(false);
+}
+
+/// Reads the tilesets of the open map's sprites again. The database can
+/// change them.
+pub fn read_tilesets() {
+    with(|m| m.read_tilesets());
 }
 
 pub fn toggle_snap() {
@@ -405,12 +479,12 @@ pub fn items(map_id: i32, tileset: &[String], flags: &[u16], shown: [bool; 2]) -
 
 /// Whether the tiles of map `map_id`'s sprites, and of the brush under the
 /// mouse as the last `items` drew it, block each cell of the `width` by
-/// `height` map, with the tileset's `flags`.
-pub fn blocked(map_id: i32, flags: &[u16], width: usize, height: usize) -> Vec<bool> {
+/// `height` map.
+pub fn blocked(map_id: i32, width: usize, height: usize) -> Vec<bool> {
     with(|m| {
         let placed = m.maps.get(&map_id).map_or(&[][..], |s| s.sprites.as_slice());
         let all: Vec<&Sprite> = placed.iter().chain(m.ghost.as_ref()).collect();
-        passage::blocked(&all, flags, width, height, |id| m.tileset.is_sparse(id))
+        passage::blocked(&all, width, height, |tileset, id| m.tilesets.get(tileset).blocks(id))
     })
 }
 
@@ -462,9 +536,9 @@ fn note_code(id: i32, on: bool) -> String {
 }
 
 /// Opens a menu of `entries`, each a text and whether it can be chosen, at
-/// screen point `at`. An empty text is a line. Returns the place of the one
-/// the user chose.
-unsafe fn popup_menu(owner: HWND, at: POINT, entries: &[(&str, bool)]) -> Option<usize> {
+/// screen point `at`. An empty text is a line, and the entry `checked` has a
+/// mark. Returns the place of the one the user chose.
+unsafe fn popup_menu(owner: HWND, at: POINT, entries: &[(&str, bool)], checked: Option<usize>) -> Option<usize> {
     let menu = CreatePopupMenu();
     for (i, &(text, on)) in entries.iter().enumerate() {
         let flags = if text.is_empty() {
@@ -474,6 +548,7 @@ unsafe fn popup_menu(owner: HWND, at: POINT, entries: &[(&str, bool)]) -> Option
         } else {
             MF_GRAYED
         };
+        let flags = flags | if checked == Some(i) { MF_CHECKED } else { 0 };
         AppendMenuW(menu, flags, i + 1, wide(text).as_ptr());
     }
     let chosen = TrackPopupMenu(menu, TPM_RETURNCMD, at.x, at.y, 0, owner, core::ptr::null());
@@ -484,7 +559,7 @@ unsafe fn popup_menu(owner: HWND, at: POINT, entries: &[(&str, bool)]) -> Option
 /// The menu of the bar's last button.
 pub unsafe fn more_menu(owner: HWND, at: POINT) {
     let entries = [("Select all objects\tCtrl+A", true), ("", false), ("How to use the mapper...", true), ("Stop using the mapper in this map...", true)];
-    match popup_menu(owner, at, &entries) {
+    match popup_menu(owner, at, &entries, None) {
         Some(0) => select_all(),
         Some(2) => crate::help::show(FRAME.load(Relaxed) as HWND),
         Some(3) => use_in_map(false),
@@ -503,7 +578,7 @@ unsafe fn selection_menu(hwnd: HWND, at: POINT) {
         ("Select all\tCtrl+A", true),
         ("Deselect\tEsc", s.selected > 0),
     ];
-    match popup_menu(hwnd, at, &entries) {
+    match popup_menu(hwnd, at, &entries, None) {
         Some(0) => group(true),
         Some(1) => group(false),
         Some(2) => delete(),
@@ -635,6 +710,11 @@ unsafe fn on_view_message(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) ->
             SetCursor(LoadCursorW(core::ptr::null_mut(), cursor as *const u16));
             Some(1)
         }
+        // The editor copies a tile of the map, which is from the map's tileset.
+        WM_RBUTTONDOWN if mode() && !selects && other_tileset() => {
+            use_tileset(0);
+            None
+        }
         WM_RBUTTONDOWN if selects => {
             SetFocus(hwnd);
             let point = to_map(hwnd, view, lparam)?;
@@ -706,8 +786,39 @@ impl Mapper {
         self.maps.entry(id).or_insert_with(|| load(id))
     }
 
+    /// The tileset the palette shows and new sprites come from: 0 for the
+    /// map's, and always that while the editor paints the map.
+    fn active_tileset(&self) -> u32 {
+        if mode() { self.chosen.get(&self.map_id).copied().unwrap_or(0) } else { 0 }
+    }
+
+    /// The tilesets, besides the map's, that the open map's sprites and the
+    /// palette use.
+    fn used_tilesets(&self) -> BTreeSet<u32> {
+        let sprites = self.maps.get(&self.map_id).map_or(&[][..], |m| m.sprites.as_slice());
+        sprites.iter().map(|s| s.tileset).chain(self.chosen.get(&self.map_id).copied()).filter(|&id| id != 0).collect()
+    }
+
+    fn read_tilesets(&mut self) {
+        for id in self.used_tilesets() {
+            self.tilesets.set(id, &read_tileset(id));
+        }
+        let id = match self.active_tileset() {
+            0 => format!("$data_maps[{}].tileset_id", self.map_id),
+            id => id.to_string(),
+        };
+        self.tileset_label = crate::ruby::get_string(&format!("(t = $data_tilesets[{id}]; '%03d: %s' % [t.id, t.name] rescue '')")).unwrap_or_default();
+    }
+
+    /// True when some tile of `brush` can be drawn.
+    fn draws(&self, brush: &palette::Brush) -> bool {
+        let tileset = self.tilesets.get(self.active_tileset());
+        brush.tiles.iter().flatten().any(|&id| tileset.draws(id))
+    }
+
     fn status(&self) -> Status {
-        let mut status = Status { selected: self.selected.len(), ..Default::default() };
+        let (tileset, other_tileset) = (self.tileset_label.clone(), self.active_tileset() != 0);
+        let mut status = Status { selected: self.selected.len(), tileset, other_tileset, ..Default::default() };
         let Some(map) = self.maps.get(&self.map_id) else { return status };
         let mut groups: Vec<u32> = self.selected.iter().filter_map(|&i| map.sprites.get(i)).map(|s| s.group).collect();
         groups.sort_unstable();
@@ -837,6 +948,8 @@ impl Mapper {
     fn items(&mut self, map_id: i32, names: &[String], flags: &[u16], shown: [bool; 2]) -> (Vec<Item>, Vec<Outline>, Vec<(i32, i32)>) {
         if map_id != self.map_id {
             self.map_id = map_id;
+            // The new map can have another tileset chosen.
+            crate::palette_view::redraw();
             self.selected.clear();
             self.hovered = None;
             self.drag = None;
@@ -847,15 +960,20 @@ impl Mapper {
         if map_id <= 0 {
             return Default::default();
         }
-        self.tileset.set_names(names);
-        if self.tileset.flags != flags {
-            self.tileset.flags = flags.to_vec();
+        self.tilesets.map.set_names(names);
+        if self.tilesets.map.flags != flags {
+            self.tilesets.map.flags = flags.to_vec();
         }
+        self.maps.entry(map_id).or_insert_with(|| load(map_id));
+        if self.used_tilesets().into_iter().any(|id| !self.tilesets.has(id)) {
+            self.read_tilesets();
+        }
+        let tileset = self.active_tileset();
         let view = VIEW.load(Relaxed) as *const u8;
         if let Some((x, y)) = unsafe { self.ghost_at() } {
-            let brush = unsafe { palette::brush(view) };
-            if let Some(b) = brush.filter(|b| b.tiles.iter().flatten().any(|&id| self.tileset.draws(id))) {
-                self.ghost = Some(Sprite { x, y, width: b.width, height: b.height, group: 0, tiles: b.tiles });
+            let brush = unsafe { palette::brush(view, tileset != 0) };
+            if let Some(b) = brush.filter(|b| self.draws(b)) {
+                self.ghost = Some(Sprite { x, y, width: b.width, height: b.height, group: 0, tileset, tiles: b.tiles });
             }
         }
         let map = self.maps.entry(map_id).or_insert_with(|| load(map_id));
@@ -866,9 +984,9 @@ impl Mapper {
         for i in draw_order(all.iter().copied()) {
             let s = all[i];
             let opacity = if i == map.sprites.len() { GHOST_OPACITY } else { 255 };
-            for (layer, tiles) in self.tileset.split(&s.tiles).into_iter().enumerate() {
+            for (layer, tiles) in self.tilesets.get(s.tileset).split(&s.tiles).into_iter().enumerate() {
                 if shown[layer] && tiles.iter().flatten().any(|&id| id != 0) {
-                    let image = self.tileset.image(s.width, s.height, &tiles);
+                    let image = self.tilesets.image(s.tileset, s.width, s.height, &tiles);
                     items.push(Item { x: s.x, y: s.y, opacity, blend: 0, depth: LAYERS[layer].depth, image });
                 }
             }
@@ -1016,7 +1134,7 @@ impl Mapper {
             }
             let kept = if add { self.selected.clone() } else { Vec::new() };
             self.select(kept.clone());
-            let units = units(&self.maps[&self.map_id].sprites, &self.tileset, self.shown);
+            let units = units(&self.maps[&self.map_id].sprites, &self.tilesets, self.shown);
             let points = if lasso { vec![point] } else { vec![point, point] };
             self.drag = Some(Drag::Area { points, lasso, kept, units });
             if keys.alt {
@@ -1025,7 +1143,8 @@ impl Mapper {
             return true;
         }
         self.select(Vec::new());
-        let brush = palette::brush(view).filter(|b| b.tiles.iter().flatten().any(|&id| self.tileset.draws(id)));
+        let tileset = self.active_tileset();
+        let brush = palette::brush(view, tileset != 0).filter(|b| self.draws(b));
         let Some(brush) = brush else {
             // Region mode, every tile left out, or only autotiles, which
             // sprites do not hold.
@@ -1033,7 +1152,7 @@ impl Mapper {
             return false;
         };
         let (x, y) = place_at(point.0, point.1, snaps(keys.shift));
-        let sprite = Sprite { x, y, width: brush.width, height: brush.height, group: 0, tiles: brush.tiles };
+        let sprite = Sprite { x, y, width: brush.width, height: brush.height, group: 0, tileset, tiles: brush.tiles };
         let rect = sprite.rect();
         let map = self.map();
         map.change();
@@ -1079,11 +1198,11 @@ impl Mapper {
                 if x < 0 || y < 0 || x >= width || y >= height {
                     continue;
                 }
-                let tiles = &self.tileset.split(&s.tiles)[layer];
+                let tiles = &self.tilesets.get(s.tileset).split(&s.tiles)[layer];
                 if tiles.iter().flatten().all(|&id| id == 0) {
                     continue;
                 }
-                let image = self.tileset.image(s.width, s.height, tiles);
+                let image = self.tilesets.image(s.tileset, s.width, s.height, tiles);
                 let pixels = image.at_zoom(0);
                 if pixels.data[y as usize * pixels.width + x as usize] >> 24 != 0 {
                     return Some(i);
@@ -1209,7 +1328,7 @@ fn unit_of(sprites: &[Sprite], index: usize) -> Vec<usize> {
 
 /// The sprites and groups of `sprites`, with the middle of their tiles on
 /// the layers `shown`. Those with no such tile are left out.
-fn units(sprites: &[Sprite], tileset: &Tileset, shown: [bool; 2]) -> Vec<Unit> {
+fn units(sprites: &[Sprite], tilesets: &Tilesets, shown: [bool; 2]) -> Vec<Unit> {
     let mut units: Vec<(Vec<usize>, Option<Rect>)> = Vec::new();
     let mut groups = HashMap::new();
     for (i, s) in sprites.iter().enumerate() {
@@ -1226,7 +1345,7 @@ fn units(sprites: &[Sprite], tileset: &Tileset, shown: [bool; 2]) -> Vec<Unit> {
         });
         let (members, bounds) = &mut units[unit];
         members.push(i);
-        let [below, above] = tileset.split(&s.tiles);
+        let [below, above] = tilesets.get(s.tileset).split(&s.tiles);
         let draws = |tile: &Tile| tile.iter().any(|&id| id != 0);
         for (k, (b, a)) in below.iter().zip(&above).enumerate() {
             if (shown[0] && draws(b)) || (shown[1] && draws(a)) {
@@ -1413,6 +1532,21 @@ fn run_ruby(code: &str) -> Result<String, String> {
     }
 }
 
+/// Tileset `id` in the database, or an empty one when it is gone. Its sprites
+/// stay in the map's file, and show again when it is back.
+fn read_tileset(id: u32) -> Info {
+    let code = format!("begin; t = $data_tilesets[{id}]; t.flags._dump(0).unpack('H*')[0] + ',' + t.tileset_names.join('|'); rescue Exception => e; '!' + e.message.to_s; end");
+    let read = || {
+        let text = run_ruby(&code).ok()?;
+        let (flags, names) = text.split_once(',')?;
+        Some(Info { names: names.split('|').map(String::from).collect(), flags: Table::from_hex(flags)?.data })
+    };
+    read().unwrap_or_else(|| {
+        crate::log!("tileset {id} is not in the database");
+        Info::default()
+    })
+}
+
 /// Saves map `id`'s sprites, `list`: their images, fog blocks and file when
 /// they or the tileset changed since `saved`, then the regions of the cells
 /// they block when the map has the tag. `saved` is None when the sprites
@@ -1427,20 +1561,24 @@ fn save_map(id: i32, list: &[Sprite], saved: Option<Saved>, marks: &mut Marks) -
     let tagged = parts.next() == Some("1");
     let flags = parts.next().and_then(Table::from_hex).ok_or("could not read the tileset's flags")?.data;
     let names: Vec<String> = parts.next().unwrap_or_default().split('|').map(String::from).collect();
-    let signature = sprites::signature(list, &names, &flags);
+    let others: BTreeSet<u32> = list.iter().map(|s| s.tileset).filter(|&t| t != 0).collect();
+    let mut infos: HashMap<u32, Info> = others.into_iter().map(|t| (t, read_tileset(t))).collect();
+    infos.insert(0, Info { names, flags });
+    let signature = sprites::signature(list, &infos);
     let saved = saved.filter(|s| s.signature == signature);
     let mut blocked = saved.as_ref().and_then(|s| s.blocked.clone());
     if saved.is_none() || (tagged && blocked.is_none()) {
-        let mut tileset = Tileset::default();
-        tileset.flags = flags;
-        tileset.set_names(&names);
+        let mut tilesets = Tilesets::default();
+        for (&tileset, info) in &infos {
+            tilesets.set(tileset, info);
+        }
         if saved.is_none() {
             let started = unsafe { GetTickCount() };
-            save_images(id, list, &mut tileset, (width, height), &signature, marks)?;
+            save_images(id, list, &mut tilesets, (width, height), &signature, marks)?;
             crate::log!("map {id}: saved {} sprites in {} ms", list.len(), unsafe { GetTickCount() }.wrapping_sub(started));
         }
         let all: Vec<&Sprite> = list.iter().collect();
-        let cells = passage::blocked(&all, &tileset.flags, width, height, |id| tileset.is_sparse(id));
+        let cells = passage::blocked(&all, width, height, |tileset, id| tilesets.get(tileset).blocks(id));
         blocked = Some(cells_where(&cells, width).collect());
     }
     if let Some(blocked) = blocked.as_ref().filter(|_| tagged) {
@@ -1453,8 +1591,8 @@ fn save_map(id: i32, list: &[Sprite], saved: Option<Saved>, marks: &mut Marks) -
 
 /// Draws the layers of map `id`, `size` cells large, to images, puts their
 /// fog blocks in the map's note, and saves the map and the sprites' file.
-fn save_images(id: i32, list: &[Sprite], tileset: &mut Tileset, size: (usize, usize), signature: &str, marks: &Marks) -> Result<(), String> {
-    let split: Vec<_> = list.iter().map(|s| tileset.split(&s.tiles)).collect();
+fn save_images(id: i32, list: &[Sprite], tilesets: &mut Tilesets, size: (usize, usize), signature: &str, marks: &Marks) -> Result<(), String> {
+    let split: Vec<_> = list.iter().map(|s| tilesets.get(s.tileset).split(&s.tiles)).collect();
     let order = draw_order(list);
     let mut layers = Vec::new();
     // Images of layers with no tiles left, deleted once the note no longer
@@ -1472,7 +1610,7 @@ fn save_images(id: i32, list: &[Sprite], tileset: &mut Tileset, size: (usize, us
         let mut pixels = Pixels::new(size.0 * TILE, size.1 * TILE);
         for i in drawn {
             let s = &list[i];
-            let image = tileset.image(s.width, s.height, &split[i][layer]);
+            let image = tilesets.image(s.tileset, s.width, s.height, &split[i][layer]);
             let src = image.at_zoom(0);
             pixels.draw(s.x as i64, s.y as i64, src, 0, 0, src.width, src.height);
         }
@@ -1606,6 +1744,8 @@ mod tests {
         assert_eq!(fog_name(1234, 1), "Parallax1234_Above");
     }
 
+    use crate::tileset::Tileset;
+
     const CTRL: Keys = Keys { ctrl: true, shift: false, alt: false };
     const CTRL_SHIFT: Keys = Keys { ctrl: true, shift: true, alt: false };
     const ALT: Keys = Keys { ctrl: false, shift: false, alt: true };
@@ -1613,8 +1753,8 @@ mod tests {
     /// A mapper on map 1 with a sprite of one opaque tile at each (x, y) of
     /// `at`, in the group given with it.
     fn mapper(at: &[(i32, i32, u32)]) -> Mapper {
-        let sprites = at.iter().map(|&(x, y, group)| Sprite { x, y, width: 1, height: 1, group, tiles: vec![[0, 0, 1]] }).collect();
-        let mut m = Mapper { map_id: 1, tileset: Tileset::opaque(vec![0; 2048]), shown: [true, true], ..Default::default() };
+        let sprites = at.iter().map(|&(x, y, group)| Sprite { x, y, width: 1, height: 1, group, tileset: 0, tiles: vec![[0, 0, 1]] }).collect();
+        let mut m = Mapper { map_id: 1, tilesets: Tilesets::with_map(Tileset::opaque(vec![0; 2048])), shown: [true, true], ..Default::default() };
         m.maps.insert(1, MapSprites::new(sprites));
         m
     }

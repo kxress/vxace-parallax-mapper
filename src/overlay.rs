@@ -300,7 +300,7 @@ unsafe fn prepare(view: *mut u8) -> Option<Paint> {
     let (lower, upper) = shown();
     STATE.with(|state| {
         let mut state = state.try_borrow_mut().ok()?;
-        state.refresh();
+        let read = state.refresh();
         let tagged = state.map_id > 0 && crate::mapper::uses_mapper(&state.note);
         crate::mapper::set_tagged(tagged);
         let passage = tagged && SHOW_PASSAGE.load(Relaxed);
@@ -316,12 +316,15 @@ unsafe fn prepare(view: *mut u8) -> Option<Paint> {
             .collect();
         let (sprites, outlines, lasso) = crate::mapper::items(state.map_id, &state.tileset, &state.flags, [lower, upper]);
         items.extend(sprites);
+        if read && tagged {
+            crate::mapper::read_tilesets();
+        }
         // A stable sort: the mapper's layers come after fogs as deep, as
         // their fogs have the highest ids.
         items.sort_by_key(|i| i.depth);
         // After items, which finds the brush under the mouse.
         let (width, height) = (state.map_size.0.max(0) as usize, state.map_size.1.max(0) as usize);
-        let passage = passage.then(|| (width, crate::mapper::blocked(state.map_id, &state.flags, width, height)));
+        let passage = passage.then(|| (width, crate::mapper::blocked(state.map_id, width, height)));
         let shows = !items.is_empty() || !outlines.is_empty() || !lasso.is_empty() || passage.is_some();
         shows.then_some(Paint { map_size: state.map_size, items, outlines, lasso, passage })
     })
@@ -476,11 +479,13 @@ impl Paint {
 }
 
 impl State {
-    fn refresh(&mut self) {
+    /// Reads the open map's note, size and tileset from the editor, unless it
+    /// did a moment ago. True when it read them.
+    fn refresh(&mut self) -> bool {
         let map_id = crate::ruby::get_int("($data_system.edit_map_id.to_i rescue 0)").unwrap_or(0);
         let now = unsafe { GetTickCount() };
         if map_id == self.map_id && self.read_at.is_some_and(|t| now.wrapping_sub(t) < NOTE_INTERVAL) {
-            return;
+            return false;
         }
         if self.read_at.is_none() {
             crate::log!("project folder: {:?}", std::env::current_dir());
@@ -529,6 +534,7 @@ impl State {
             crate::log!("map {map_id} ({width}x{height}): layers {names:?}");
         }
         self.layers = layers;
+        true
     }
 
     /// Loads Graphics/Fogs/<name>.png from the project folder, again when

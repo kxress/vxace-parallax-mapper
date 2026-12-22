@@ -16,7 +16,7 @@
 //   would decide between them otherwise.
 
 use crate::sprites::{draw_order, Sprite};
-use crate::tileset::{placeable, Tile, STAR, TILE};
+use crate::tileset::{Tile, STAR, TILE};
 
 /// Every direction blocked, in a tile's flags.
 const BLOCKED: u16 = 0xf;
@@ -56,21 +56,17 @@ pub fn is_blocked(flags: &[u16], id: u16) -> bool {
 }
 
 /// Whether the sprites block each cell of a `width` by `height` map, row by
-/// row. `flags` are the tileset's, and `sparse` tells whether a tile covers
-/// less than half of its cell.
-pub fn blocked(sprites: &[&Sprite], flags: &[u16], width: usize, height: usize, sparse: impl Fn(u16) -> bool) -> Vec<bool> {
-    // Whether a tile of a sprite blocks, or None when it does not decide.
-    let blocks = |tile: &Tile| {
-        let counts = |id: u16| placeable(id) && flags.get(id as usize).is_some_and(|f| f & STAR == 0) && (is_blocked(flags, id) || !sparse(id));
-        tile.iter().rev().copied().find(|&id| counts(id)).map(|id| is_blocked(flags, id))
-    };
+/// row. `blocks` tells whether a tile of a tileset blocks, or None when it
+/// does not decide.
+pub fn blocked(sprites: &[&Sprite], width: usize, height: usize, blocks: impl Fn(u32, u16) -> Option<bool>) -> Vec<bool> {
+    let decides = |s: &Sprite, tile: &Tile| tile.iter().rev().find_map(|&id| blocks(s.tileset, id));
     let mut cells: Vec<Option<bool>> = vec![None; width * height];
     for &i in draw_order(sprites.iter().copied()).iter().rev() {
         let s = sprites[i];
         // A sprite's blocked tiles first, so that one about halfway wins over
         // the passable tile beside it.
         for blocking in [true, false] {
-            for n in (0..s.tiles.len()).filter(|&n| blocks(&s.tiles[n]) == Some(blocking)) {
+            for n in (0..s.tiles.len()).filter(|&n| decides(s, &s.tiles[n]) == Some(blocking)) {
                 let edge = |start: i32, tiles: usize| start + (tiles * TILE) as i32;
                 let (columns, rows) = (cells_of(edge(s.x, n % s.width), blocking), cells_of(edge(s.y, n / s.width), blocking));
                 for (x, y) in rows.iter().flat_map(|&y| columns.iter().map(move |&x| (x, y))) {
@@ -101,6 +97,8 @@ fn cells_of(edge: i32, near: bool) -> Vec<i32> {
 mod tests {
     use super::*;
 
+    use crate::tileset::Tileset;
+
     const TOP: u16 = 10;
     const TRUNK: u16 = 18;
     const PLANK: u16 = 30;
@@ -119,13 +117,15 @@ mod tests {
     }
 
     fn row(x: i32, y: i32, ids: &[u16]) -> Sprite {
-        Sprite { x, y, width: ids.len(), height: 1, group: 0, tiles: ids.iter().map(|&id| [0, 0, id]).collect() }
+        Sprite { x, y, width: ids.len(), height: 1, group: 0, tileset: 0, tiles: ids.iter().map(|&id| [0, 0, id]).collect() }
     }
 
     /// The blocked cells of a 4 by 3 map, as rows of x and dots.
     fn map(sprites: &[Sprite]) -> String {
         let all: Vec<&Sprite> = sprites.iter().collect();
-        let cells = blocked(&all, &flags(), 4, 3, |id| id == CORNER);
+        // Tileset 5 has no blocked tile.
+        let (map, other) = (Tileset::with_flags(flags(), &[CORNER]), Tileset::with_flags(vec![0; 8192], &[]));
+        let cells = blocked(&all, 4, 3, |tileset, id| if tileset == 5 { &other } else { &map }.blocks(id));
         cells.chunks(4).map(|r| r.iter().map(|&b| if b { 'x' } else { '.' }).collect::<String>()).collect::<Vec<_>>().join("/")
     }
 
@@ -147,6 +147,11 @@ mod tests {
         assert_eq!(map(&[Sprite { tiles: vec![[2048, 0, 0]], ..row(0, 0, &[0]) }]), "..../..../....");
         // Off the map.
         assert_eq!(map(&[row(-64, 0, &[TRUNK]), row(0, 96, &[TRUNK]), row(128, 0, &[TRUNK])]), "..../..../....");
+    }
+
+    #[test]
+    fn a_tile_blocks_as_its_own_tileset_says() {
+        assert_eq!(map(&[Sprite { tileset: 5, ..row(0, 0, &[TRUNK]) }, row(64, 0, &[TRUNK])]), "..x./..../....");
     }
 
     #[test]

@@ -6,6 +6,7 @@
 // new selection has all its tiles. The tiles stay out after the button is
 // turned off.
 
+use crate::fog_image::Pixels;
 use crate::layer_buttons::{add_tips, register};
 use crate::mapper::{self, Tool};
 use crate::palette::{self, LeftOut};
@@ -59,6 +60,8 @@ const X_COLOR: u32 = 0xffff_5a46;
 const X_INSET: i32 = 9;
 /// The width of the selection's frame, which is inside its tiles.
 const FRAME: i32 = 4;
+/// The two colors of the palette's background, in squares of 16 pixels.
+const BACKGROUND: [u32; 2] = [0xff00_0080, 0xff00_0041];
 /// BLENDFUNCTION: source over, opaque but for the source's own alpha.
 const BLEND: u32 = u32::from_le_bytes([0, 0, 255, 1]);
 
@@ -261,8 +264,9 @@ unsafe extern "system" fn begin_paint(hwnd: HWND, ps: *mut PAINTSTRUCT) -> HDC {
 
 unsafe fn buffer(hwnd: HWND, screen: HDC) -> Option<HDC> {
     let palette = PALETTE.load(Relaxed) as *const u8;
+    let other = mapper::other_tileset() && palette::size(palette).is_some();
     with(|s| {
-        if s.buffer.is_some() || s.out.shown(palette).is_empty() {
+        if s.buffer.is_some() || (s.out.shown(palette).is_empty() && !other) {
             return None;
         }
         let mut client = RECT::default();
@@ -292,12 +296,49 @@ unsafe fn show_buffer(hwnd: HWND, screen: HDC) {
     let palette = PALETTE.load(Relaxed) as *const u8;
     let Some((buffer, tiles, selection)) = with(|s| Some((s.buffer.take()?, s.out.shown(palette), s.out.selection()))) else { return };
     RestoreDC(buffer.dc, -1);
+    if mapper::other_tileset() && palette::size(palette).is_some() {
+        draw_other(hwnd, palette, &buffer);
+    }
     mark(hwnd, buffer.dc, &tiles, selection);
     // Windows clips this to the part of the window being painted.
     BitBlt(screen, 0, 0, buffer.size.0, buffer.size.1, buffer.dc, 0, 0, SRCCOPY);
     SelectObject(buffer.dc, buffer.old);
     DeleteObject(buffer.bitmap);
     DeleteDC(buffer.dc);
+}
+
+/// Draws the tileset the user chose over the map's, with the background and
+/// the selection's frame as the editor draws them. The editor goes on with
+/// the map's tileset and knows nothing of this one.
+unsafe fn draw_other(hwnd: HWND, palette: *const u8, buffer: &Buffer) {
+    let scroll = (GetScrollPos(hwnd, SB_HORZ), GetScrollPos(hwnd, SB_VERT));
+    let (width, height) = (buffer.size.0.min(8 * T) as usize, buffer.size.1 as usize);
+    let mut pixels = Pixels::new(width, height);
+    for (i, pixel) in pixels.data.iter_mut().enumerate() {
+        let (x, y) = ((i % width) as i32 + scroll.0, (i / width) as i32 + scroll.1);
+        *pixel = BACKGROUND[((x / 16 + y / 16) % 2) as usize];
+    }
+    mapper::draw_palette(&mut pixels, palette::shown_tab(palette), scroll);
+    if let Some(r) = palette::shown_selection(palette) {
+        let (left, top, right, bottom) = (r.left * T - scroll.0, r.top * T - scroll.1, r.right * T - scroll.0, r.bottom * T - scroll.1);
+        for y in top.max(0)..bottom.min(height as i32) {
+            for x in left.max(0)..right.min(width as i32) {
+                let from_edge = (x - left).min(y - top).min(right - 1 - x).min(bottom - 1 - y);
+                if from_edge < FRAME {
+                    pixels.data[y as usize * width + x as usize] = if from_edge == 0 || from_edge == FRAME - 1 { 0xff00_0000 } else { 0xffff_ffff };
+                }
+            }
+        }
+    }
+    Canvas::from_pixels(&pixels).show(buffer.dc);
+}
+
+/// Paints the palette again.
+pub fn redraw() {
+    let window = WINDOW.load(Relaxed) as HWND;
+    if !window.is_null() {
+        unsafe { InvalidateRect(window, core::ptr::null(), 0) };
+    }
 }
 
 /// Drops the marks once the editor has filled the brush again.

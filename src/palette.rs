@@ -87,7 +87,7 @@ pub unsafe fn brush_size(view: *const u8) -> Option<(usize, usize)> {
     size(palette(view)?)
 }
 
-unsafe fn size(palette: *const u8) -> Option<(usize, usize)> {
+pub unsafe fn size(palette: *const u8) -> Option<(usize, usize)> {
     let read = |offset: usize| *(palette.add(offset) as *const i32);
     if read(REGION_MODE) != 0 {
         return None;
@@ -103,12 +103,37 @@ pub unsafe fn region_mode(view: *const u8) -> bool {
 
 /// The palette's brush for map view `view`, without the empty rows and
 /// columns around its tiles. None when the palette is in region mode or the
-/// brush has no tile.
-pub unsafe fn brush(view: *const u8) -> Option<Brush> {
+/// brush has no tile. With `other`, the palette shows another tileset than
+/// the map's, and the brush is what is selected there.
+pub unsafe fn brush(view: *const u8, other: bool) -> Option<Brush> {
     let palette = palette(view)?;
     let (width, height) = size(palette)?;
-    let tiles = (0..width * height).map(|i| cell(palette, i % width, i / width).map(|id| if id == KEEP { 0 } else { id })).collect();
-    trim(Brush { width, height, tiles })
+    let from = if other { Some(selection(palette)?) } else { None };
+    let tile = |i: usize| {
+        let tile = cell(palette, i % width, i / width);
+        match &from {
+            // The editor's own IDs for tab A depend on the map's tileset.
+            Some(Selection { tab: 0, rect }) if tile != [KEEP; LAYERS] => {
+                [id_at(0, rect.left + (i % width) as i32, rect.top + (i / width) as i32).unwrap_or(0), 0, 0]
+            }
+            _ => tile.map(|id| if id == KEEP { 0 } else { id }),
+        }
+    };
+    trim(Brush { width, height, tiles: (0..width * height).map(tile).collect() })
+}
+
+/// The tile ID at a column and row of tab `tab` when the palette shows
+/// another tileset than the map's. The editor has the same IDs for tabs B to
+/// E. Tab A has only the tiles of A5, from its top.
+pub fn id_at(tab: i32, col: i32, row: i32) -> Option<u16> {
+    let rows = if tab == 0 { 16 } else { 32 };
+    let first = if tab == 0 { 0x600 } else { (tab - 1) * 256 };
+    ((0..8).contains(&col) && (0..rows).contains(&row) && (0..=4).contains(&tab)).then(|| (first + row * 8 + col) as u16)
+}
+
+/// The selection in palette tiles, when the palette shows its tab.
+pub unsafe fn shown_selection(palette: *const u8) -> Option<RECT> {
+    selection(palette).filter(|s| s.tab == shown_tab(palette)).map(|s| s.rect)
 }
 
 fn trim(brush: Brush) -> Option<Brush> {
@@ -225,7 +250,7 @@ impl LeftOut {
     }
 }
 
-unsafe fn shown_tab(palette: *const u8) -> i32 {
+pub unsafe fn shown_tab(palette: *const u8) -> i32 {
     *(palette.add(SHOWN_TAB) as *const i32)
 }
 
@@ -296,6 +321,15 @@ mod tests {
             assert!(out.set(p, (2, 0), true));
             assert_eq!(out.shown(p), vec![(4, 3)]);
         }
+    }
+
+    #[test]
+    fn another_tileset_has_the_same_ids_but_for_tab_a() {
+        assert_eq!(id_at(1, 0, 0), Some(0));
+        assert_eq!(id_at(2, 1, 4), Some(289));
+        assert_eq!(id_at(4, 7, 31), Some(1023));
+        assert_eq!([id_at(0, 0, 0), id_at(0, 7, 15), id_at(0, 0, 16)], [Some(1536), Some(1663), None]);
+        assert_eq!([id_at(1, 8, 0), id_at(1, 0, 32), id_at(5, 0, 0)], [None; 3]);
     }
 
     #[test]

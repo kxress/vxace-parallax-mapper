@@ -4,6 +4,7 @@
 // to A4 start at 2048. Autotiles are not drawn.
 
 use crate::fog_image::{FogImage, Pixels};
+use crate::passage::is_blocked;
 use crate::sys::*;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -23,6 +24,53 @@ pub const STAR: u16 = 0x10;
 
 /// Tile IDs for one map tile, map layers 0 to 2. 0 is no tile.
 pub type Tile = [u16; 3];
+
+/// What the database says of a tileset.
+#[derive(Clone, Default, PartialEq)]
+pub struct Info {
+    /// RPG::Tileset#tileset_names.
+    pub names: Vec<String>,
+    /// RPG::Tileset#flags, by tile ID.
+    pub flags: Vec<u16>,
+}
+
+/// The map's tileset, and the others that its sprites come from. The map's
+/// is number 0 here, so that sprites follow it when the map gets another.
+#[derive(Default)]
+pub struct Tilesets {
+    pub map: Tileset,
+    others: HashMap<u32, Tileset>,
+    /// Stands in for a tileset that is gone from the database.
+    missing: Tileset,
+}
+
+impl Tilesets {
+    pub fn get(&self, tileset: u32) -> &Tileset {
+        match tileset {
+            0 => &self.map,
+            _ => self.others.get(&tileset).unwrap_or(&self.missing),
+        }
+    }
+
+    pub fn has(&self, tileset: u32) -> bool {
+        tileset == 0 || self.others.contains_key(&tileset)
+    }
+
+    /// Uses `info` for `tileset` from now on.
+    pub fn set(&mut self, tileset: u32, info: &Info) {
+        let entry = if tileset == 0 { &mut self.map } else { self.others.entry(tileset).or_default() };
+        entry.set_names(&info.names);
+        if entry.flags != info.flags {
+            entry.flags = info.flags.clone();
+        }
+    }
+
+    /// The image of a block of tiles of `tileset`, see Tileset::image.
+    pub fn image(&mut self, tileset: u32, width: usize, height: usize, tiles: &[Tile]) -> Arc<FogImage> {
+        let set = if tileset == 0 { &mut self.map } else { self.others.get_mut(&tileset).unwrap_or(&mut self.missing) };
+        set.image(width, height, tiles)
+    }
+}
 
 #[derive(Default)]
 pub struct Tileset {
@@ -74,6 +122,14 @@ impl Tileset {
         self.sparse.contains(&id)
     }
 
+    /// Whether tile `id` blocks the player when nothing covers it, or None
+    /// when it does not decide, see passage.rs.
+    pub fn blocks(&self, id: u16) -> Option<bool> {
+        let blocked = is_blocked(&self.flags, id);
+        let decides = placeable(id) && self.flags.get(id as usize).is_some_and(|f| f & STAR == 0) && (blocked || !self.is_sparse(id));
+        decides.then_some(blocked)
+    }
+
     /// True when `id` is a tile this draws.
     pub fn draws(&self, id: u16) -> bool {
         source(id).is_some_and(|(sheet, ..)| self.sheets.get(sheet).is_some_and(|s| s.is_some()))
@@ -107,6 +163,15 @@ impl Tileset {
         let image = Arc::new(FogImage::new(pixels));
         self.images.insert(key, image.clone());
         image
+    }
+
+    /// Draws tile `id` as the palette shows it. The palette shows the first
+    /// tile of B, which is the empty tile, as it is in the image.
+    pub fn draw_in_palette(&self, target: &mut Pixels, x: i64, y: i64, id: u16) {
+        match self.sheets.get(B) {
+            Some(Some(sheet)) if id == 0 => target.draw(x, y, sheet, 0, 0, TILE, TILE),
+            _ => self.draw(target, x, y, id),
+        }
     }
 
     /// Draws tile `id` with its top left corner at (`x`, `y`).
@@ -183,7 +248,20 @@ fn rtp_dir() -> Option<PathBuf> {
 }
 
 #[cfg(test)]
+impl Tilesets {
+    pub fn with_map(map: Tileset) -> Tilesets {
+        Tilesets { map, ..Default::default() }
+    }
+}
+
+#[cfg(test)]
 impl Tileset {
+    /// A tileset with the flags `flags` and no images, where the tiles
+    /// `sparse` cover little of their cells.
+    pub fn with_flags(flags: Vec<u16>, sparse: &[u16]) -> Tileset {
+        Tileset { flags, sparse: sparse.iter().copied().collect(), ..Default::default() }
+    }
+
     /// A tileset with the flags `flags` whose images are all opaque grey.
     pub fn opaque(flags: Vec<u16>) -> Tileset {
         let sheet = || {
@@ -233,6 +311,14 @@ mod tests {
         let tileset = Tileset { sheets, ..Default::default() };
         let sparse = |id| tileset.drawn_part(id).map(|n| n * 2 < TILE * TILE);
         assert_eq!([1, 2, 3, 300].map(sparse), [Some(false), Some(true), Some(true), None]);
+    }
+
+    #[test]
+    fn a_tileset_that_is_gone_draws_and_blocks_nothing() {
+        let mut sets = Tilesets { map: Tileset::opaque(vec![0xf; 2048]), ..Default::default() };
+        assert!(sets.get(0).draws(1) && sets.get(0).blocks(1) == Some(true));
+        assert!(!sets.has(12) && !sets.get(12).draws(1) && sets.get(12).blocks(1).is_none());
+        assert!(sets.image(12, 1, 1, &[[0, 0, 1]]).at_zoom(0).data.iter().all(|&p| p == 0));
     }
 
     #[test]

@@ -42,6 +42,7 @@ pub enum Command {
     Blocked,
     Help,
     More,
+    Tileset,
 }
 
 struct Item {
@@ -91,6 +92,13 @@ const GROUPS: [&[Item]; 6] = [
 const TOOLS: usize = 0;
 const SHOW: usize = 4;
 const SHOW_LABEL: &str = "Show";
+/// The list that chooses the tileset, after the group SHOW: its label, its
+/// tooltip, its widest text at each level, and its place among the buttons
+/// for HOVER and PRESSED.
+const TILESET_LABEL: &str = "Tiles from";
+const TILESET_TIP: &str = "Tileset for new objects\nThe palette shows its tiles until you go back to Paint map.\nThe map keeps its own tileset.";
+const TILESET_TEXT: [i32; 4] = [200, 170, 110, 60];
+const TILESET: i32 = 1000;
 
 struct Button {
     item: &'static Item,
@@ -102,20 +110,40 @@ struct Button {
 struct Layout {
     buttons: Vec<Button>,
     lines: Vec<i32>,
-    /// Where SHOW_LABEL goes, when there is space for it.
+    /// Where SHOW_LABEL and TILESET_LABEL go, when there is space for them.
     show_label: Option<i32>,
+    tileset_label: Option<i32>,
+    /// The tileset list: its left, its width and its text.
+    tileset: Option<(i32, i32, String)>,
 }
 
-/// Places the buttons in `width` pixels. When they do not fit, labels go
-/// away in steps, from level 0 to 3.
-fn layout(width: i32, text_width: impl Fn(&str) -> i32) -> Layout {
-    let mut result = Layout { buttons: Vec::new(), lines: Vec::new(), show_label: None };
+/// `text`, cut to fit in `width` pixels.
+fn fit(text: &str, width: i32, text_width: impl Fn(&str) -> i32) -> String {
+    if text_width(text) <= width {
+        return text.to_string();
+    }
+    let mut cut: String = text.to_string();
+    while cut.pop().is_some() {
+        let short = format!("{}...", cut.trim_end());
+        if text_width(&short) <= width {
+            return short;
+        }
+    }
+    String::new()
+}
+
+/// Places the buttons in `width` pixels, and a list with the text `tileset`
+/// if there is one. When they do not fit, labels go away in steps, from level
+/// 0 to 3.
+fn layout(width: i32, tileset: Option<&str>, text_width: impl Fn(&str) -> i32) -> Layout {
+    let empty = || Layout { buttons: Vec::new(), lines: Vec::new(), show_label: None, tileset_label: None, tileset: None };
+    let mut result = empty();
     for level in 0..=3 {
         let button_width = |item: &Item| match item.level >= level {
             true => ICON_PAD + ICON + 4 + text_width(item.label) + 7,
             false => ICON_PAD * 2 + ICON,
         };
-        let mut l = Layout { buttons: Vec::new(), lines: Vec::new(), show_label: None };
+        let mut l = empty();
         let mut x = MARGIN;
         for (g, group) in GROUPS.iter().enumerate() {
             let total: i32 = group.iter().map(button_width).sum();
@@ -133,6 +161,18 @@ fn layout(width: i32, text_width: impl Fn(&str) -> i32) -> Layout {
             for item in group.iter() {
                 let w = button_width(item);
                 l.buttons.push(Button { item, x, w, labeled: item.level >= level });
+                x += w;
+            }
+            if let (SHOW, Some(name)) = (g, tileset) {
+                l.lines.push(x + GAP);
+                x += 2 * GAP + 2;
+                if level <= 1 {
+                    l.tileset_label = Some(x + 2);
+                    x += text_width(TILESET_LABEL) + 8;
+                }
+                let text = fit(name, TILESET_TEXT[level as usize], &text_width);
+                let w = text_width(&text) + 8 + 20;
+                l.tileset = Some((x, w, text));
                 x += w;
             }
             x += if g == GROUPS.len() - 2 { GAP } else { 0 };
@@ -167,6 +207,12 @@ fn checked(command: Command, s: &Status) -> bool {
         Command::Blocked => s.blocked,
         _ => false,
     }
+}
+
+/// The text of the tileset list, which shows while the tools work on
+/// objects.
+fn listed_tileset(s: &Status) -> Option<&str> {
+    (s.tool != Tool::Paint && !s.tileset.is_empty()).then_some(s.tileset.as_str())
 }
 
 fn objects(n: usize) -> String {
@@ -228,13 +274,29 @@ fn render(width: i32, s: &Status, hover: Option<Command>, pressed: Option<Comman
     c.fill(0, ROW - 1, width, 1, ui::LINE);
     c.fill(0, ROW, width, HINT_ROW - 1, 0xf7faff);
     c.fill(0, HEIGHT - 1, width, 1, ui::LINE);
-    let l = layout(width, |t| c.text_width(t, Font::Normal));
+    let l = layout(width, listed_tileset(s), |t| c.text_width(t, Font::Normal));
     for &x in &l.lines {
         c.fill(x, 7, 1, 18, 0x8fb0dc);
         c.fill(x + 1, 7, 1, 18, 0xffffff);
     }
     if let Some(x) = l.show_label {
         c.text(x, BUTTON_TOP + BUTTON_H / 2, SHOW_LABEL, Font::Normal, ui::TEXT_SOFT);
+    }
+    if let Some(x) = l.tileset_label {
+        c.text(x, BUTTON_TOP + BUTTON_H / 2, TILESET_LABEL, Font::Normal, ui::TEXT_SOFT);
+    }
+    if let Some((x, w, text)) = &l.tileset {
+        // Orange, like what is on, when it is not the map's.
+        let (top, bottom, edge) = match (s.other_tileset, hover == Some(Command::Tileset)) {
+            (true, false) => (0xffe9c8, 0xffd597, 0xc58b46),
+            (true, true) => (0xfff1dc, 0xffe0b0, 0xc58b46),
+            (false, false) => (0xffffff, 0xf4f8fe, 0x9db9de),
+            (false, true) => (0xfff9ec, 0xffeecb, 0xdcb679),
+        };
+        c.round_rect(*x as f32, BUTTON_TOP as f32 + 1.0, *w as f32, BUTTON_H as f32 - 2.0, 3.0, top, bottom);
+        c.round_frame(*x as f32, BUTTON_TOP as f32 + 1.0, *w as f32, BUTTON_H as f32 - 2.0, 3.0, edge);
+        c.text(x + 7, BUTTON_TOP + BUTTON_H / 2, text, Font::Normal, ui::TEXT);
+        ui::icon(&mut c, Icon::More, x + w - 19, BUTTON_TOP + (BUTTON_H - ICON) / 2, true);
     }
     // The tools are one choice, so they share a frame.
     let tools = &l.buttons[..GROUPS[TOOLS].len()];
@@ -376,7 +438,11 @@ pub fn update(force: bool) {
         return;
     }
     let status = mapper::status();
-    let changed = LAST.with(|last| last.borrow_mut().replace(status.clone()) != Some(status));
+    let before = LAST.with(|last| last.borrow_mut().replace(status.clone()));
+    if before.as_ref().map(|b| listed_tileset(b).map(String::from)) != Some(listed_tileset(&status).map(String::from)) {
+        unsafe { place_tips(window) };
+    }
+    let changed = before != Some(status);
     if changed || force {
         unsafe { InvalidateRect(window, core::ptr::null(), 0) };
     }
@@ -398,7 +464,7 @@ fn inner_width(hwnd: HWND) -> i32 {
 
 fn current_layout(hwnd: HWND) -> Layout {
     let c = Canvas::new(1, 1);
-    layout(inner_width(hwnd), |t| c.text_width(t, Font::Normal))
+    layout(inner_width(hwnd), listed_tileset(&mapper::status()), |t| c.text_width(t, Font::Normal))
 }
 
 /// `inner` with the top and the sides of the frame around it.
@@ -417,7 +483,11 @@ fn button_at(hwnd: HWND, lparam: isize) -> i32 {
     if !(BUTTON_TOP..BUTTON_TOP + BUTTON_H).contains(&y) {
         return -1;
     }
-    current_layout(hwnd).buttons.iter().position(|b| (b.x..b.x + b.w).contains(&x)).map_or(-1, |i| i as i32)
+    let l = current_layout(hwnd);
+    if l.tileset.as_ref().is_some_and(|(left, w, _)| (*left..left + w).contains(&x)) {
+        return TILESET;
+    }
+    l.buttons.iter().position(|b| (b.x..b.x + b.w).contains(&x)).map_or(-1, |i| i as i32)
 }
 
 unsafe fn handle(hwnd: HWND, msg: u32, lparam: isize) -> Option<isize> {
@@ -431,7 +501,10 @@ unsafe fn handle(hwnd: HWND, msg: u32, lparam: isize) -> Option<isize> {
             let mut ps: PAINTSTRUCT = core::mem::zeroed();
             let dc = BeginPaint(hwnd, &mut ps);
             let l = current_layout(hwnd);
-            let command = |state: &AtomicI32| l.buttons.get(state.load(Relaxed) as usize).map(|b| b.item.command);
+            let command = |state: &AtomicI32| match state.load(Relaxed) {
+                TILESET => Some(Command::Tileset),
+                i => l.buttons.get(i as usize).map(|b| b.item.command),
+            };
             framed(&render(inner_width(hwnd), &mapper::status(), command(&HOVER), command(&PRESSED))).show(dc);
             EndPaint(hwnd, &ps);
         }
@@ -453,7 +526,12 @@ unsafe fn handle(hwnd: HWND, msg: u32, lparam: isize) -> Option<isize> {
         }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             let button = button_at(hwnd, lparam);
-            if button >= 0 {
+            if button == TILESET {
+                // Like any list, it opens on the press.
+                if let Some((x, ..)) = current_layout(hwnd).tileset {
+                    run(hwnd, Command::Tileset, x);
+                }
+            } else if button >= 0 {
                 SetCapture(hwnd);
                 set(&HOVER, button);
                 set(&PRESSED, button);
@@ -498,6 +576,11 @@ unsafe fn run(hwnd: HWND, command: Command, x: i32) {
             ClientToScreen(hwnd, &mut corner);
             mapper::more_menu(hwnd, corner);
         }
+        Command::Tileset => {
+            let mut corner = POINT { x: x + FRAME, y: BUTTON_TOP + BUTTON_H + FRAME };
+            ClientToScreen(hwnd, &mut corner);
+            mapper::tileset_menu(hwnd, corner);
+        }
     }
     // The keys go on working on the map.
     mapper::focus_view();
@@ -506,8 +589,12 @@ unsafe fn run(hwnd: HWND, command: Command, x: i32) {
 
 /// Puts the tooltips over the buttons.
 unsafe fn place_tips(hwnd: HWND) {
-    let areas: Vec<(RECT, &str)> =
-        current_layout(hwnd).buttons.iter().map(|b| (RECT { left: b.x + FRAME, top: BUTTON_TOP + FRAME, right: b.x + b.w + FRAME, bottom: BUTTON_TOP + BUTTON_H + FRAME }, b.item.tip)).collect();
+    let l = current_layout(hwnd);
+    let area = |x: i32, w: i32| RECT { left: x + FRAME, top: BUTTON_TOP + FRAME, right: x + w + FRAME, bottom: BUTTON_TOP + BUTTON_H + FRAME };
+    let mut areas: Vec<(RECT, &str)> =
+        l.buttons.iter().map(|b| (area(b.x, b.w), b.item.tip)).collect();
+    // Always there, so that the tooltips keep their numbers.
+    areas.push((l.tileset.map_or(RECT::default(), |(x, w, _)| area(x, w)), TILESET_TIP));
     let tips = TIPS.load(Relaxed) as HWND;
     if tips.is_null() {
         TIPS.store(add_tips(hwnd, &areas) as usize, Relaxed);
@@ -537,17 +624,28 @@ mod tests {
 
     #[test]
     fn labels_go_away_as_the_bar_gets_narrow() {
-        let labels = |width| layout(width, text_width).buttons.iter().filter(|b| b.labeled).map(|b| b.item.label).collect::<Vec<_>>();
+        let labels = |width| layout(width, None, text_width).buttons.iter().filter(|b| b.labeled).map(|b| b.item.label).collect::<Vec<_>>();
         assert_eq!(labels(1600).len(), 12);
         let narrow = labels(720);
         assert!(narrow.contains(&"Place") && !narrow.contains(&"Ungroup"), "{narrow:?}");
         assert!(labels(300).is_empty());
-        for width in [470, 720, 900, 1600] {
-            let l = layout(width, text_width);
+        for (width, tileset) in [(470, None), (720, None), (900, None), (1600, None), (600, Some("010: A long tileset name")), (1600, Some("010: Snow"))] {
+            let l = layout(width, tileset, text_width);
             assert!(l.buttons.windows(2).all(|w| w[0].x + w[0].w <= w[1].x), "buttons overlap at {width}");
+            assert_eq!(l.tileset.is_some(), tileset.is_some());
+            if let Some((x, w, _)) = l.tileset {
+                let free = l.buttons.iter().all(|b| b.x + b.w <= x || x + w <= b.x);
+                assert!(free && x + w <= width, "the list overlaps at {width}");
+            }
             let last = l.buttons.last().unwrap();
             assert!(last.x + last.w <= width, "the bar does not fit {width}");
         }
+    }
+
+    #[test]
+    fn long_names_are_cut_to_fit() {
+        assert_eq!(fit("013: Town", 60, text_width), "013: Town");
+        assert_eq!(fit("013: A very long name", 60, text_width), "013: A...");
     }
 
     #[test]
@@ -569,7 +667,7 @@ mod tests {
     #[test]
     #[ignore]
     fn preview_bar() {
-        let base = Status { shown: (true, true), ..Default::default() };
+        let base = Status { shown: (true, true), tileset: "013: Town".into(), ..Default::default() };
         let placing = Status { tool: Tool::Place, brush: Brush::Tiles(3, 5), can_undo: true, ..base.clone() };
         let group = Status { tool: Tool::Select, selected: 3, groups: 1, whole_group: true, can_undo: true, blocked: true, ..base.clone() };
         let two = Status { groups: 0, whole_group: false, selected: 2, snap: true, tool: Tool::Lasso, ..group.clone() };
@@ -578,6 +676,7 @@ mod tests {
             (1636, placing.clone(), Some(Command::Tool(Tool::Select))),
             (1100, group, Some(Command::Ungroup)),
             (860, two, None),
+            (1636, Status { tileset: "010: Snowy forest".into(), other_tileset: true, ..placing.clone() }, None),
             (675, placing.clone(), None),
             (470, placing, None),
         ]

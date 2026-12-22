@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 const CLASS_NAME: &str = "VxAceParallaxMapperHelp";
 const TITLE: &str = "How to use the parallax mapper";
 const WIDTH: i32 = 780;
-const HEIGHT: i32 = 492;
+const HEIGHT: i32 = 519;
 const MARGIN: i32 = 22;
 const COLUMN: i32 = (WIDTH - 3 * MARGIN) / 2;
 const ROW: i32 = 23;
@@ -57,6 +57,7 @@ const RIGHT: &[Row] = &[
 
 const NOTES: &[(Icon, &str)] = &[
     (Icon::Above, "Tiles with the star in the tileset's passage settings go above the player, and the others below. Tiles with the X block."),
+    (Icon::Place, "Tiles from another tileset: choose it under Tiles from. The map keeps its own tileset, and Paint map goes back to it."),
     (Icon::Delete, "The selected tiles have some you don't want? Turn on the button beside the palette's E tab and click them in the palette."),
     (Icon::Blocked, "Blocked cells become region 19, which stops the player. When a cell is free again, the region you painted there comes back."),
 ];

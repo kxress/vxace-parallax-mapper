@@ -184,6 +184,7 @@ pub const SWP_NOACTIVATE: u32 = 0x10;
 pub const SW_HIDE: i32 = 0;
 pub const SW_SHOWNA: i32 = 8;
 pub const MF_GRAYED: u32 = 0x1;
+pub const MF_CHECKED: u32 = 0x8;
 pub const MF_SEPARATOR: u32 = 0x800;
 pub const TPM_RETURNCMD: u32 = 0x100;
 pub const MB_OKCANCEL: u32 = 0x1;

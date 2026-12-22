@@ -1,6 +1,7 @@
 // Draws this DLL's own windows: shapes with smooth edges, text, the icons
 // and the keys of shortcuts, in the colors of the editor's toolbars.
 
+use crate::fog_image::Pixels;
 use crate::sys::*;
 use std::cell::RefCell;
 
@@ -72,6 +73,15 @@ impl Canvas {
             SetBkMode(dc, TRANSPARENT);
             Canvas { width, height, dc, bitmap, old, pixels: bits as *mut u32 }
         }
+    }
+
+    /// A canvas with the opaque image `pixels`.
+    pub fn from_pixels(pixels: &Pixels) -> Canvas {
+        let mut canvas = Canvas::new(pixels.width as i32, pixels.height as i32);
+        for (i, &p) in pixels.data.iter().enumerate() {
+            canvas.put((i % pixels.width) as i32, (i / pixels.width) as i32, p & 0xff_ffff);
+        }
+        canvas
     }
 
     /// Copies the canvas to the top left corner of `dc`.

@@ -70,6 +70,8 @@ Choosing one of the editor's own modes or drawing tools goes back to Paint map. 
 
 A blue outline shows what a click would select, and an orange frame goes around a group.
 
+**Tiles from**, on the bar, has the palette show another tileset, and you can place objects from it on any map. An object goes by the star and passage settings of the tileset it came from. The map keeps its own tileset: Paint map always shows that one, and so does the palette after a right click copies a map tile. In another tileset, tab A has only the tiles of A5.
+
 To place an object that doesn't fill a rectangle, leave tiles out of the selection. Select the rectangle around the object, click the button to the right of the palette's E tab, then click or drag over the tiles you don't want. They turn dark, with a red X. Click one again to put it back. The tiles stay out after you turn the button off. While it is on, you can still select other tiles by starting outside the current selection. A new selection has all its tiles. The editor's own drawing tools skip the left out tiles too, and leave the map as it was there.
 
 Tiles with the star in the tileset's passage settings go above the player, and the others below it, as when you paint them. So a tree whose top has the star and whose trunk doesn't is one object, with its top over the player and its trunk under. Where objects overlap, the one whose bottom edge is lower on the map covers the other. With the same bottom edge, the one placed later is on top.
@@ -108,7 +110,7 @@ A placed tile blocks the cell its center is in, by its passage in the tileset:
 
 Placed tiles never open a cell that the map's own tiles block. Their other settings, such as ladder, bush, counter, damage floor and terrain tag, do nothing in game.
 
-Passage comes from the tileset chosen in the map's Map Properties. Two tilesets can share an image and have different settings. If placed tiles ignore the star or the X, check that you set them in that tileset.
+Passage comes from the tileset the object came from, which is the one in the map's Map Properties unless you chose another. Two tilesets can share an image and have different settings. If placed tiles ignore the star or the X, check that you set them in that tileset.
 
 **Blocked**, on the bar, shows in red the cells that the objects block, and those that the tiles you are placing would.
 
