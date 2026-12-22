@@ -106,6 +106,13 @@ impl MapSprites {
         true
     }
 
+    /// The sprites before and after the change that `undo` took back last, or
+    /// with `back` false, that `redo` brought back.
+    pub fn last_step(&self, back: bool) -> (&[Sprite], &[Sprite]) {
+        let other = if back { &self.redo } else { &self.undo }.last().map_or(&[][..], |s| s.as_slice());
+        if back { (&self.sprites, other) } else { (other, &self.sprites) }
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }

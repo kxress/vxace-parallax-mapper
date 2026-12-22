@@ -111,17 +111,6 @@ pub struct PAINTSTRUCT {
 }
 
 #[repr(C)]
-pub struct WINDOWPOS {
-    pub hwnd: HWND,
-    pub insert_after: HWND,
-    pub x: i32,
-    pub y: i32,
-    pub cx: i32,
-    pub cy: i32,
-    pub flags: u32,
-}
-
-#[repr(C)]
 pub struct TRACKMOUSEEVENT {
     pub size: u32,
     pub flags: u32,
@@ -170,14 +159,15 @@ pub const WM_NULL: u32 = 0;
 pub const WM_KEYDOWN: u32 = 0x0100;
 pub const WM_PAINT: u32 = 0x000f;
 pub const WM_SIZE: u32 = 0x0005;
+pub const WM_SETTEXT: u32 = 0x000c;
+pub const WM_GETTEXT: u32 = 0x000d;
 pub const WM_SETCURSOR: u32 = 0x0020;
-pub const WM_WINDOWPOSCHANGING: u32 = 0x0046;
 pub const WM_COMMAND: u32 = 0x0111;
 pub const WM_RBUTTONDOWN: u32 = 0x0204;
 pub const WM_RBUTTONUP: u32 = 0x0205;
+pub const WM_RBUTTONDBLCLK: u32 = 0x0206;
 pub const WM_APP: u32 = 0x8000;
 pub const HTCLIENT: usize = 1;
-pub const SWP_NOSIZE: u32 = 0x1;
 pub const SWP_NOMOVE: u32 = 0x2;
 pub const SWP_NOZORDER: u32 = 0x4;
 pub const SWP_NOACTIVATE: u32 = 0x10;
@@ -232,6 +222,7 @@ pub const IDC_ARROW: usize = 32512;
 pub const IDC_CROSS: usize = 32515;
 pub const IDC_SIZEALL: usize = 32646;
 pub const IDC_SIZENWSE: usize = 32642;
+pub const IDC_NO: usize = 32648;
 pub const IDC_SIZENESW: usize = 32643;
 pub const OFN_HIDEREADONLY: u32 = 0x4;
 pub const OFN_NOCHANGEDIR: u32 = 0x8;
@@ -321,11 +312,9 @@ extern "system" {
     pub fn GetParent(hwnd: HWND) -> HWND;
     pub fn GetWindowRect(hwnd: HWND, rect: *mut RECT) -> BOOL;
     pub fn AdjustWindowRect(rect: *mut RECT, style: u32, menu: BOOL) -> BOOL;
-    pub fn ScreenToClient(hwnd: HWND, point: *mut POINT) -> BOOL;
     pub fn ClientToScreen(hwnd: HWND, point: *mut POINT) -> BOOL;
     pub fn SetWindowPos(hwnd: HWND, after: HWND, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> BOOL;
     pub fn ShowWindow(hwnd: HWND, show: i32) -> BOOL;
-    pub fn IsWindowVisible(hwnd: HWND) -> BOOL;
     pub fn DestroyWindow(hwnd: HWND) -> BOOL;
     pub fn PostMessageW(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> BOOL;
     pub fn SetCursor(cursor: HANDLE) -> HANDLE;

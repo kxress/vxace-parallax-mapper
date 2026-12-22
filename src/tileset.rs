@@ -85,6 +85,10 @@ pub struct Tileset {
 }
 
 impl Tileset {
+    pub fn names(&self) -> &[String] {
+        &self.names
+    }
+
     /// Uses the images named `names`, loading them when they differ from
     /// the ones in use.
     pub fn set_names(&mut self, names: &[String]) {

@@ -23,6 +23,13 @@ unsafe fn write(addr: usize, bytes: &[u8]) {
     FlushInstructionCache(GetCurrentProcess(), addr as *const c_void, bytes.len());
 }
 
+/// Puts `target` in the pointer at `slot`. Returns what it was.
+pub unsafe fn replace_pointer(slot: usize, target: usize) -> usize {
+    let previous = core::ptr::read(slot as *const usize);
+    write(slot, &(target as u32).to_le_bytes());
+    previous
+}
+
 /// The operand of a jump or call to `to` whose next instruction is at `next`.
 fn rel32(next: usize, to: usize) -> [u8; 4] {
     (to.wrapping_sub(next) as u32).to_le_bytes()
@@ -64,10 +71,7 @@ pub unsafe fn hook_import(dll: &str, function: &str, target: usize) -> Option<us
             // An import by ordinal has the top bit set. One by name is the
             // RVA of a 2-byte hint and the name.
             if entry & 0x8000_0000 == 0 && c_str(entry + 2) == function.as_bytes() {
-                let slot = base + addresses + 4 * i;
-                let previous = core::ptr::read(slot as *const usize);
-                write(slot, &(target as u32).to_le_bytes());
-                return Some(previous);
+                return Some(replace_pointer(base + addresses + 4 * i, target));
             }
         }
     }

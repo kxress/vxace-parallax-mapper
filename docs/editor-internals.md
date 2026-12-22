@@ -34,9 +34,13 @@ The map view scrolls in screen pixels: map pixel = (client point + `GetScrollPos
 
 ## Window and commands
 
-The map view is a pane of a splitter, which sets its size with `SetWindowPos`. The DLL subtracts its bar's height from that size in the view's `WM_WINDOWPOSCHANGING`, and puts the bar in the freed space. The splitter draws a 2 pixel frame around the view, wherever the view is.
-
 The editor's menus, toolbar and keys send `WM_COMMAND` to the main window: 6012 to 6014 for the Map, Event and Region modes, 6021 to 6025 for the drawing tools, 57643 for Undo and 57632 for Delete.
+
+How a button looks comes from handlers in MFC message maps, in the exe's `.rdata`. An entry is six numbers: `WM_COMMAND`, -1 (`CN_UPDATE_COMMAND_UI`), the first and the last command, 0x41 and the handler. The five drawing tools share one. The DLL puts its own functions there, which light Undo and Delete for objects and keep the drawing tools dark while one of its tools is on. A handler gets a `CCmdUI`, whose vtable starts with `Enable` and `SetCheck`.
+
+The status bar has four panes: one at the left that the editor never writes in, the map's name and size, and the coordinates and the name of the event in Event mode. `WM_SETTEXT` to the status bar sets the first. The editor clears it when a menu closes.
+
+While the user drags in the palette, the editor scrolls it on a timer, by where the real mouse is.
 
 ## Save
 

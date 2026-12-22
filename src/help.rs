@@ -1,8 +1,7 @@
-// The window that says how to use the mapper. The bar's Help button opens it.
+// The window that says how to use the mapper. The Mapper menu opens it.
 
-use crate::layer_buttons::register;
 use crate::sys::*;
-use crate::ui::{self, Canvas, Font, Icon};
+use crate::ui::{self, register, Canvas, Font, Icon};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
@@ -29,11 +28,10 @@ const LEFT: &[Row] = &[
     Row::Tool(Icon::Paint, "Paint map", "[M]", "The editor's own tools, as always"),
     Row::Tool(Icon::Place, "Place", "[P]", "Puts the palette's tiles anywhere"),
     Row::Tool(Icon::Select, "Select", "[S]", "Click, or drag a rectangle"),
-    Row::Tool(Icon::Lasso, "Lasso", "[L]", "Draw a line around objects"),
+    Row::Tool(Icon::Lasso, "Lasso", "[L]", "Or [Alt+Drag] with any tool"),
     Row::Title("Selecting objects"),
     Row::Keys("[Shift+Click]", "Add or remove an object"),
     Row::Keys("[Ctrl+Click]", "Select while you place tiles"),
-    Row::Keys("[Alt+Drag]", "Lasso with any tool"),
     Row::Keys("[Ctrl+A]", "Select everything"),
     Row::Keys("[Esc]", "Deselect"),
     Row::Keys("Right-click", "Menu for the selection"),
@@ -58,8 +56,8 @@ const RIGHT: &[Row] = &[
 
 const NOTES: &[(Icon, &str)] = &[
     (Icon::Above, "Tiles with the star in the tileset's passage settings go above the player, and the others below. Tiles with the X block."),
-    (Icon::Place, "Tiles from another tileset: choose it under Tiles from. The map keeps its own tileset, and Paint map goes back to it."),
-    (Icon::Delete, "The selected tiles have some you don't want? Turn on the button beside the palette's E tab and click them in the palette."),
+    (Icon::Place, "Tiles from another tileset: choose it with the arrow beside the palette's E tab. The map keeps its own tileset, which Paint map shows."),
+    (Icon::Delete, "To leave tiles out of the selection, right-click or right-drag them in the palette. Do it again to put them back."),
     (Icon::Blocked, "Blocked cells become region 19, which stops the player. When a cell is free again, the region you painted there comes back."),
 ];
 
@@ -80,7 +78,7 @@ fn column(c: &mut Canvas, x: i32, mut y: i32, rows: &[Row]) -> i32 {
                 ui::icon(c, *icon, x, middle - 8, true);
                 c.text(x + 23, middle, name, Font::Bold, ui::TEXT);
                 c.rich_text(x + 92, middle, key, ui::TEXT);
-                c.text(x + TEXT_LEFT, middle, text, Font::Normal, ui::TEXT);
+                c.rich_text(x + TEXT_LEFT, middle, text, ui::TEXT);
             }
             Row::Keys(keys, text) => {
                 c.rich_text(x, middle, keys, ui::TEXT);

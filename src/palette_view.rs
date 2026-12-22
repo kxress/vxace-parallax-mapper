@@ -1,26 +1,28 @@
-// Leaves tiles out of the palette's selection, so that an object that does
-// not fill a rectangle can be placed without its neighbors. A button after
-// the palette's tabs turns this on. Then a click or a drag on selected tiles
-// leaves them out or puts them back, and the palette shows the left out ones
-// dark with an X. Outside the selection the palette selects as usual, and a
-// new selection has all its tiles. The tiles stay out after the button is
-// turned off.
+// What the mapper adds to the tile palette, in maps that use it:
+//
+// - A right click or a right drag on selected tiles leaves them out of the
+//   selection or puts them back, so that an object that does not fill a
+//   rectangle can be placed without its neighbors. The palette shows the left
+//   out ones dark with an X. A new selection has all its tiles.
+// - A button after the tabs shows the tiles of another tileset. The palette
+//   has an orange frame then.
+// - While the Place tool is on, autotiles are dark, as they only go on the
+//   grid.
 
 use crate::fog_image::Pixels;
-use crate::layer_buttons::{add_tips, register};
 use crate::mapper::{self, Tool};
 use crate::palette::{self, LeftOut};
 use crate::patch;
 use crate::sys::*;
 use crate::tileset::TILE;
-use crate::ui::{mix, Canvas};
+use crate::ui::{self, add_tips, mix, register, Canvas, Icon};
 use std::cell::RefCell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
 const TABS_CLASS: &str = "TilePalTab";
-const CLASS_NAME: &str = "VxAceParallaxMapperTilePicker";
-const TIP: &str = "Leave tiles out\nTurn this on, then click or drag over selected tiles you don't want.\nClick one again to put it back.";
+const CLASS_NAME: &str = "VxAceParallaxMapperTilesets";
+const TIP: &str = "Tiles from another tileset\nFor new objects only. The map keeps its own tileset.";
 const T: i32 = TILE as i32;
 
 // The button, in the tab row's client area. The tabs end at x 252 and the
@@ -34,39 +36,22 @@ const BORDER: u32 = 0x5f7698;
 const FILL: [u32; 2] = [0x9dbccb, 0xdfe9f6];
 const CHECKED: [u32; 2] = [0xfed498, 0xfdb354];
 const HOVER_WHITE: f32 = 0.45;
-/// The icon, four tiles with one left out.
-const ICON: [&str; 13] = [
-    "bbbbbb.bbbbbb",
-    "bttttb.bttttb",
-    "bttttb.bttttb",
-    "bttttb.bttttb",
-    "bttttb.bttttb",
-    "bbbbbb.bbbbbb",
-    ".............",
-    "bbbbbb.x....x",
-    "bttttb.xx..xx",
-    "bttttb..xxxx.",
-    "bttttb...xx..",
-    "bttttb..xxxx.",
-    "bbbbbb.xx..xx",
-];
-const TILE_BORDER: u32 = 0x1f4e8c;
-const TILE_FILL: u32 = 0x7eb6f0;
-const CROSS: u32 = 0xd23a2a;
 /// A left out tile, as premultiplied ARGB: black over the tile, and the X.
+/// Autotiles are as dark while they cannot be placed.
 const SHADE: u32 = 0xa000_0000;
 const X_COLOR: u32 = 0xffff_5a46;
 /// How far the X is from the tile's edges.
 const X_INSET: i32 = 9;
 /// The width of the selection's frame, which is inside its tiles.
 const FRAME: i32 = 4;
+/// The frame around the palette with another tileset, and its width.
+const OTHER_COLOR: u32 = 0xffef_8b34;
+const OTHER_FRAME: usize = 2;
 /// The two colors of the palette's background, in squares of 16 pixels.
 const BACKGROUND: [u32; 2] = [0xff00_0080, 0xff00_0041];
 /// BLENDFUNCTION: source over, opaque but for the source's own alpha.
 const BLEND: u32 = u32::from_le_bytes([0, 0, 255, 1]);
 
-/// Clicks on the selection leave tiles out.
-static ON: AtomicBool = AtomicBool::new(false);
 /// The palette view: its C++ object, its window and the window's procedure
 /// before this one.
 static PALETTE: AtomicUsize = AtomicUsize::new(0);
@@ -143,7 +128,7 @@ unsafe fn add_button(palette: HWND) {
         tabs = GetWindow(tabs, GW_HWNDNEXT);
     }
     if tabs.is_null() {
-        crate::log!("no tabs under the palette, so no tile picker button");
+        crate::log!("no tabs under the palette, so no tileset button");
         return;
     }
     // Without this the tabs paint over the button.
@@ -163,17 +148,12 @@ unsafe fn add_button(palette: HWND) {
         core::ptr::null(),
     );
     if button.is_null() {
-        crate::log!("could not add the tile picker button");
+        crate::log!("could not add the tileset button");
         return;
     }
     BUTTON.store(button as usize, Relaxed);
     add_tips(button, &[(RECT { left: 0, top: 0, right: SIZE, bottom: SIZE }, TIP)]);
-    crate::log!("tile picker button {:x} by palette {:x}", button as usize, palette as usize);
-}
-
-/// True when clicks on the palette leave tiles out.
-pub fn is_on() -> bool {
-    ON.load(Relaxed)
+    crate::log!("tileset button {:x} by palette {:x}", button as usize, palette as usize);
 }
 
 /// Shows the button, or hides it.
@@ -181,9 +161,6 @@ pub fn show_button(on: bool) {
     let button = BUTTON.load(Relaxed) as HWND;
     if !button.is_null() {
         unsafe { ShowWindow(button, if on { SW_SHOWNA } else { SW_HIDE }) };
-    }
-    if !on {
-        ON.store(false, Relaxed);
     }
 }
 
@@ -209,7 +186,7 @@ unsafe fn before(hwnd: HWND, palette: *const u8, msg: u32, lparam: isize) -> boo
             forget_replaced(hwnd, palette);
             false
         }
-        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if ON.load(Relaxed) => {
+        WM_RBUTTONDOWN | WM_RBUTTONDBLCLK if mapper::tagged() => {
             forget_replaced(hwnd, palette);
             let (x, y) = tile_at(hwnd, lparam);
             let hit = with(|s| {
@@ -218,6 +195,7 @@ unsafe fn before(hwnd: HWND, palette: *const u8, msg: u32, lparam: isize) -> boo
                 Some(())
             });
             if hit.is_none() {
+                // The editor selects the tile, like with the left button.
                 return false;
             }
             SetCapture(hwnd);
@@ -225,7 +203,7 @@ unsafe fn before(hwnd: HWND, palette: *const u8, msg: u32, lparam: isize) -> boo
             true
         }
         WM_MOUSEMOVE => drag_over(hwnd, palette, lparam),
-        WM_LBUTTONUP => {
+        WM_RBUTTONUP => {
             let dragged = with(|s| s.drag.take()).is_some();
             if dragged {
                 ReleaseCapture();
@@ -241,17 +219,20 @@ unsafe fn before(hwnd: HWND, palette: *const u8, msg: u32, lparam: isize) -> boo
 }
 
 unsafe fn after(hwnd: HWND, palette: *const u8, msg: u32) {
-    if [WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE].contains(&msg) {
+    if [WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_MOUSEMOVE].contains(&msg) {
         forget_replaced(hwnd, palette);
-        crate::strip::update(false);
+        crate::toolbar::update();
     }
-    if msg == WM_LBUTTONDOWN && mapper::mode() && mapper::tool() != Tool::Place {
-        // The user picks tiles to place them.
-        mapper::set_tool(Tool::Place);
+    if msg == WM_LBUTTONDOWN {
+        mapper::stop_moving_references();
+        if mapper::mode() {
+            // The user picks tiles to place them.
+            mapper::set_tool(Tool::Place);
+        }
     }
 }
 
-/// The editor's BeginPaint. While tiles are left out, the palette paints to
+/// The editor's BeginPaint. While it has something to add, the palette paints to
 /// a bitmap, and `end_paint` copies it to the window with the marks on it.
 /// Marks drawn on the window itself would flicker.
 unsafe extern "system" fn begin_paint(hwnd: HWND, ps: *mut PAINTSTRUCT) -> HDC {
@@ -266,7 +247,7 @@ unsafe fn buffer(hwnd: HWND, screen: HDC) -> Option<HDC> {
     let palette = PALETTE.load(Relaxed) as *const u8;
     let other = mapper::other_tileset() && palette::size(palette).is_some();
     with(|s| {
-        if s.buffer.is_some() || (s.out.shown(palette).is_empty() && !other) {
+        if s.buffer.is_some() || (s.out.shown(palette).is_empty() && !other && dark_rows(palette) == 0) {
             return None;
         }
         let mut client = RECT::default();
@@ -299,12 +280,39 @@ unsafe fn show_buffer(hwnd: HWND, screen: HDC) {
     if mapper::other_tileset() && palette::size(palette).is_some() {
         draw_other(hwnd, palette, &buffer);
     }
+    let dark = dark_rows(palette) * T - GetScrollPos(hwnd, SB_VERT);
+    if dark > 0 {
+        shade(buffer.dc, buffer.size.0.min(8 * T), dark.min(buffer.size.1));
+    }
     mark(hwnd, buffer.dc, &tiles, selection);
     // Windows clips this to the part of the window being painted.
     BitBlt(screen, 0, 0, buffer.size.0, buffer.size.1, buffer.dc, 0, 0, SRCCOPY);
     SelectObject(buffer.dc, buffer.old);
     DeleteObject(buffer.bitmap);
     DeleteDC(buffer.dc);
+}
+
+/// How many of the palette's top rows have autotiles, while those cannot be
+/// placed. Another tileset does not show its autotiles at all.
+unsafe fn dark_rows(palette: *const u8) -> i32 {
+    let placing = mapper::mode() && mapper::tool() == Tool::Place && !mapper::other_tileset();
+    if placing && palette::size(palette).is_some() && palette::shown_tab(palette) == 0 { mapper::autotile_rows() } else { 0 }
+}
+
+/// Darkens the top left `width` by `height` pixels of `dc`.
+unsafe fn shade(dc: HDC, width: i32, height: i32) {
+    let source = CreateCompatibleDC(dc);
+    let mut bits = core::ptr::null_mut();
+    let header = BITMAPINFOHEADER::top_down(1, 1);
+    let bitmap = CreateDIBSection(dc, &header, DIB_RGB_COLORS, &mut bits, core::ptr::null_mut(), 0);
+    if !bitmap.is_null() && !bits.is_null() {
+        *(bits as *mut u32) = SHADE;
+        let old = SelectObject(source, bitmap);
+        GdiAlphaBlend(dc, 0, 0, width, height, source, 0, 0, 1, 1, BLEND);
+        SelectObject(source, old);
+    }
+    DeleteObject(bitmap);
+    DeleteDC(source);
 }
 
 /// Draws the tileset the user chose over the map's, with the background and
@@ -330,14 +338,22 @@ unsafe fn draw_other(hwnd: HWND, palette: *const u8, buffer: &Buffer) {
             }
         }
     }
+    for (i, pixel) in pixels.data.iter_mut().enumerate() {
+        let (x, y) = (i % width, i / width);
+        if x.min(y).min(width - 1 - x).min(height - 1 - y) < OTHER_FRAME {
+            *pixel = OTHER_COLOR;
+        }
+    }
     Canvas::from_pixels(&pixels).show(buffer.dc);
 }
 
-/// Paints the palette again.
+/// Paints the palette and its button again.
 pub fn redraw() {
-    let window = WINDOW.load(Relaxed) as HWND;
-    if !window.is_null() {
-        unsafe { InvalidateRect(window, core::ptr::null(), 0) };
+    for window in [&WINDOW, &BUTTON] {
+        let window = window.load(Relaxed) as HWND;
+        if !window.is_null() {
+            unsafe { InvalidateRect(window, core::ptr::null(), 0) };
+        }
     }
 }
 
@@ -415,15 +431,17 @@ unsafe fn on_button(hwnd: HWND, msg: u32) -> bool {
         WM_PAINT => {
             let mut ps: PAINTSTRUCT = core::mem::zeroed();
             let dc = BeginPaint(hwnd, &mut ps);
-            render(ON.load(Relaxed), BUTTON_HOVER.load(Relaxed)).show(dc);
+            render(mapper::other_tileset(), BUTTON_HOVER.load(Relaxed)).show(dc);
             EndPaint(hwnd, &ps);
             return true;
         }
         WM_ERASEBKGND => return true,
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
-            let on = !ON.fetch_xor(true, Relaxed);
-            crate::log!("leave tiles out: {on}");
-            crate::strip::update(false);
+            let mut corner = POINT { x: 0, y: SIZE };
+            ClientToScreen(hwnd, &mut corner);
+            mapper::tileset_menu(hwnd, corner);
+            BUTTON_HOVER.store(false, Relaxed);
+            mapper::focus_view();
         }
         WM_MOUSEMOVE => {
             if BUTTON_HOVER.swap(true, Relaxed) {
@@ -449,16 +467,6 @@ fn render(on: bool, hover: bool) -> Canvas {
             canvas.put(x, y, if edge { BORDER } else { mix(fill, 0xffffff, if hover { HOVER_WHITE } else { 0.0 }) });
         }
     }
-    let inset = (SIZE - ICON.len() as i32) / 2;
-    for (y, row) in (inset..).zip(ICON) {
-        for (x, pixel) in (inset..).zip(row.bytes()) {
-            match pixel {
-                b'b' => canvas.put(x, y, TILE_BORDER),
-                b't' => canvas.put(x, y, TILE_FILL),
-                b'x' => canvas.put(x, y, CROSS),
-                _ => {}
-            }
-        }
-    }
+    ui::icon(&mut canvas, Icon::More, 1, 2, true);
     canvas
 }

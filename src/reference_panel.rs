@@ -1,13 +1,12 @@
-// The panel under the bar's Reference button: the map's reference images, and
+// The panel under the toolbar's Reference button: the map's reference images, and
 // how the selected one shows. It closes when the user clicks anywhere else.
 
 use crate::fog_image::FogImage;
-use crate::layer_buttons::register;
 use crate::mapper::{self, Tool};
 use crate::references::OPACITY;
-use crate::strip;
 use crate::sys::*;
-use crate::ui::{self, Canvas, Font, Icon};
+use crate::toolbar;
+use crate::ui::{self, register, Canvas, Font, Icon};
 use std::cell::Cell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
@@ -137,7 +136,7 @@ fn render(images: &[Image], selected: Option<usize>, opacity: u8, hover: Option<
                 if let Some(image) = &images[i].image {
                     thumbnail(&mut c, image, (x + 5, y + (ROW - THUMB.1) / 2, THUMB.0, THUMB.1));
                 }
-                let name = strip::fit(&images[i].name, x + w - 34 - text_x, |t| c.text_width(t, Font::Normal));
+                let name = ui::fit(&images[i].name, x + w - 34 - text_x, |t| c.text_width(t, Font::Normal));
                 c.text(text_x, y + h / 2, &name, Font::Normal, if images[i].image.is_some() { ui::TEXT } else { ui::TEXT_OFF });
             }
             Part::Remove(_) => {
@@ -332,7 +331,7 @@ unsafe fn run(hwnd: HWND, part: Part) {
         Part::Add => {
             close();
             if mapper::add_reference() {
-                strip::open_reference_panel();
+                toolbar::open_reference_panel();
             }
         }
         Part::Opacity => {}
@@ -341,7 +340,7 @@ unsafe fn run(hwnd: HWND, part: Part) {
         SetWindowPos(hwnd, core::ptr::null_mut(), 0, 0, WIDTH, layout(mapper::reference_images().0.len()).1, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
         InvalidateRect(hwnd, core::ptr::null(), 0);
     }
-    strip::update(false);
+    toolbar::update();
 }
 
 #[cfg(test)]

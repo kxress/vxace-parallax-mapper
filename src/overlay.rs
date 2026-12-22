@@ -255,8 +255,7 @@ pub fn redraw() {
             InvalidateRect(view, core::ptr::null(), 0);
         }
     }
-    crate::layer_buttons::redraw();
-    crate::strip::update(false);
+    crate::toolbar::update();
 }
 
 pub fn toggle_blocked() {
@@ -306,7 +305,7 @@ unsafe extern "thiscall" fn on_draw(view: *mut u8, dc: *mut c_void) {
     orig(view, dc);
     PAINT.with(|p| *p.borrow_mut() = previous);
     // The tileset and the map are known only now.
-    let _ = catch_unwind(|| crate::strip::update(false));
+    let _ = catch_unwind(crate::toolbar::update);
 }
 
 unsafe fn prepare(view: *mut u8) -> Option<Paint> {

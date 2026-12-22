@@ -81,9 +81,12 @@ const KEY_Z: usize = 0x5a;
 const LASSO_STEP: i32 = 4;
 /// How far outside its sprites a group's frame is, in map pixels.
 const GROUP_MARGIN: i32 = 4;
-/// Asks the map view's window to show or hide the bar. That does not happen
+/// Asks the map view's window to show what the map needs. That does not happen
 /// while the view paints, which is when the map turns out to be another.
 const WM_LAYOUT: u32 = WM_APP + 0x2b1;
+/// Asks it to open the panel for the reference images, once the menu that the
+/// user chose it in has closed.
+const WM_REFERENCES: u32 = WM_APP + 0x2b2;
 /// The editor's commands: Edit > Undo and Delete, Mode > Map, and the range
 /// of the Mode and Draw menus.
 const EDITOR_UNDO: usize = 57643;
@@ -215,6 +218,8 @@ struct Mapper {
     nudging: bool,
     /// A message for the user, shown once the state is no longer borrowed.
     notice: Option<String>,
+    /// What the last undo or redo did, for the status bar, and when.
+    note: Option<(String, u32)>,
 }
 
 thread_local! {
@@ -248,14 +253,14 @@ pub enum Brush {
     Tiles(usize, usize),
 }
 
-/// What the bar shows.
+/// What the toolbar and the status bar show.
 #[derive(Clone, PartialEq, Default)]
 pub struct Status {
+    /// The map uses the mapper.
+    pub tagged: bool,
     pub tool: Tool,
     pub snap: bool,
     pub brush: Brush,
-    /// Clicks on the palette leave tiles out.
-    pub leaving_out: bool,
     pub selected: usize,
     /// How many groups the selected sprites are in, and whether they are one
     /// group.
@@ -275,10 +280,20 @@ pub struct Status {
     pub tileset: String,
     pub other_tileset: bool,
     /// How many reference images the map has, whether they show, and the
-    /// opacity in percent of the selected one.
+    /// name and the opacity in percent of the selected one.
     pub references: usize,
     pub references_shown: bool,
+    pub reference_name: String,
     pub reference_opacity: Option<u8>,
+    /// What the last undo or redo did, for a moment.
+    pub note: Option<String>,
+}
+
+/// How long a note stays in the status bar, in milliseconds.
+const NOTE_TIME: u32 = 4000;
+
+pub fn objects(n: usize) -> String {
+    if n == 1 { "1 object".into() } else { format!("{n} objects") }
 }
 
 impl Status {
@@ -291,7 +306,7 @@ pub fn status() -> Status {
     let mut status = with(|m| m.status());
     (status.tool, status.snap, status.shown) = (tool(), SNAP.load(Relaxed), overlay::shown());
     status.blocked = overlay::SHOW_PASSAGE.load(Relaxed);
-    status.leaving_out = crate::palette_view::is_on();
+    status.tagged = TAGGED.load(Relaxed);
     let view = VIEW.load(Relaxed) as *const u8;
     if !view.is_null() {
         status.brush = unsafe {
@@ -304,6 +319,21 @@ pub fn status() -> Status {
         };
     }
     status
+}
+
+/// Whether the tool in use has a change to undo.
+pub fn can_undo() -> bool {
+    with(|m| m.status().can_undo)
+}
+
+/// Whether the tool in use has something selected.
+pub fn can_delete() -> bool {
+    tool() == Tool::Reference || with(|m| !m.selected.is_empty())
+}
+
+/// True when the open map uses the mapper.
+pub fn tagged() -> bool {
+    TAGGED.load(Relaxed)
 }
 
 pub fn tool() -> Tool {
@@ -328,6 +358,7 @@ pub fn set_tool(tool: Tool) {
         if tool == Tool::Paint || tool == Tool::Reference {
             m.selected.clear();
         }
+        m.note = None;
         m.hold = None;
         m.drag = None;
         m.hovered = None;
@@ -372,6 +403,12 @@ pub fn draw_palette(target: &mut Pixels, tab: i32, scroll: (i32, i32)) {
     })
 }
 
+/// How many rows of autotiles tab A has above the tiles of A5, in the map's
+/// own tileset. The palette leaves out the images the tileset doesn't have.
+pub fn autotile_rows() -> i32 {
+    with(|m| m.tilesets.map.names().iter().zip([2, 4, 4, 6]).filter(|(name, _)| !name.is_empty()).map(|(_, rows)| rows).sum())
+}
+
 /// Opens the menu that chooses the tileset for new sprites.
 pub unsafe fn tileset_menu(owner: HWND, at: POINT) {
     let map_id = with(|m| m.map_id);
@@ -384,13 +421,17 @@ pub unsafe fn tileset_menu(owner: HWND, at: POINT) {
     // The map's own comes first.
     sets.sort_by_key(|s| s.0 != own);
     let current = with(|m| m.active_tileset());
-    let mut entries: Vec<(String, bool)> = sets.iter().map(|(id, text)| (if *id == own { format!("{text} (this map's)") } else { text.clone() }, true)).collect();
-    entries.insert(1.min(entries.len()), (String::new(), false));
-    let checked = sets.iter().position(|s| s.0 == if current == 0 { own } else { current }).map(|i| i + (i > 0) as usize);
-    let entries: Vec<(&str, bool)> = entries.iter().map(|(text, on)| (text.as_str(), *on)).collect();
-    let Some(chosen) = popup_menu(owner, at, &entries, checked) else { return };
+    let shown = if current == 0 { own } else { current };
+    let texts: Vec<String> = sets.iter().map(|(id, text)| if *id == own { format!("{text} (this map's)") } else { text.clone() }).collect();
+    let mut entries: Vec<(&str, bool, bool)> = texts.iter().zip(&sets).map(|(text, set)| (text.as_str(), true, set.0 == shown)).collect();
+    entries.insert(1.min(entries.len()), ("", false, false));
+    let Some(chosen) = popup_menu(owner, at, &entries) else { return };
     if let Some((id, text)) = sets.get(chosen - (chosen > 1) as usize) {
         crate::log!("tileset {text}");
+        if tool() == Tool::Paint && *id != own {
+            // Paint shows the map's own.
+            set_tool(Tool::Place);
+        }
         use_tileset(if *id == own { 0 } else { *id });
     }
 }
@@ -407,7 +448,7 @@ fn use_tileset(id: u32) {
         m.refresh_ghost();
     });
     crate::palette_view::redraw();
-    crate::strip::update(false);
+    crate::toolbar::update();
 }
 
 /// Reads the tilesets of the open map's sprites again. The database can
@@ -666,7 +707,7 @@ fn on_command(id: usize) -> bool {
         EDITOR_DELETE if tool() == Tool::Reference || with(|m| !m.selected.is_empty()) => delete(),
         _ => return false,
     }
-    crate::strip::update(false);
+    crate::toolbar::update();
     true
 }
 
@@ -737,12 +778,12 @@ fn note_code(id: i32, on: bool) -> String {
     format!("begin; m = $data_maps[{id}]; m.note = {note}; 'ok'; rescue Exception => e; '!' + e.message.to_s; end")
 }
 
-/// Opens a menu of `entries`, each a text and whether it can be chosen, at
-/// screen point `at`. An empty text is a line, and the entry `checked` has a
-/// mark. Returns the place of the one the user chose.
-unsafe fn popup_menu(owner: HWND, at: POINT, entries: &[(&str, bool)], checked: Option<usize>) -> Option<usize> {
+/// Opens a menu of `entries`, each a text, whether it can be chosen and
+/// whether it has a mark, at screen point `at`. An empty text is a line.
+/// Returns the place of the one the user chose.
+unsafe fn popup_menu(owner: HWND, at: POINT, entries: &[(&str, bool, bool)]) -> Option<usize> {
     let menu = CreatePopupMenu();
-    for (i, &(text, on)) in entries.iter().enumerate() {
+    for (i, &(text, on, marked)) in entries.iter().enumerate() {
         let flags = if text.is_empty() {
             MF_SEPARATOR
         } else if on {
@@ -750,7 +791,7 @@ unsafe fn popup_menu(owner: HWND, at: POINT, entries: &[(&str, bool)], checked: 
         } else {
             MF_GRAYED
         };
-        let flags = flags | if checked == Some(i) { MF_CHECKED } else { 0 };
+        let flags = flags | if marked { MF_CHECKED } else { 0 };
         AppendMenuW(menu, flags, i + 1, wide(text).as_ptr());
     }
     let chosen = TrackPopupMenu(menu, TPM_RETURNCMD, at.x, at.y, 0, owner, core::ptr::null());
@@ -758,13 +799,41 @@ unsafe fn popup_menu(owner: HWND, at: POINT, entries: &[(&str, bool)], checked: 
     usize::try_from(chosen).ok()?.checked_sub(1)
 }
 
-/// The menu of the bar's last button.
-pub unsafe fn more_menu(owner: HWND, at: POINT) {
-    let entries = [("Select all objects\tCtrl+A", true), ("", false), ("How to use the mapper...", true), ("Stop using the mapper in this map...", true)];
-    match popup_menu(owner, at, &entries, None) {
-        Some(0) => select_all(),
-        Some(2) => crate::help::show(FRAME.load(Relaxed) as HWND),
-        Some(3) => use_in_map(false),
+/// The menu of the toolbar's Mapper button: all that the mapper does.
+pub unsafe fn menu(owner: HWND, at: POINT) {
+    let s = status();
+    let entries = [
+        ("Place\tP", true, s.tool == Tool::Place),
+        ("Select\tS", true, s.tool == Tool::Select),
+        ("Lasso\tL", true, s.tool == Tool::Lasso),
+        ("", false, false),
+        ("Snap to grid\tG", true, s.snap),
+        ("Redo\tCtrl+Y", s.can_redo && s.tool != Tool::Paint, false),
+        ("Group\tCtrl+G", s.can_group(), false),
+        ("Ungroup\tCtrl+Shift+G", s.groups > 0, false),
+        ("Select all objects\tCtrl+A", true, false),
+        ("", false, false),
+        ("Show blocked cells\tB", true, s.blocked),
+        ("Reference image...", true, false),
+        ("", false, false),
+        ("How to use the mapper...", true, false),
+        ("Stop using the mapper in this map...", true, false),
+    ];
+    match popup_menu(owner, at, &entries) {
+        Some(0) => set_tool(Tool::Place),
+        Some(1) => set_tool(Tool::Select),
+        Some(2) => set_tool(Tool::Lasso),
+        Some(4) => toggle_snap(),
+        Some(5) => undo(false),
+        Some(6) => group(true),
+        Some(7) => group(false),
+        Some(8) => select_all(),
+        Some(10) => overlay::toggle_blocked(),
+        Some(11) => {
+            PostMessageW(VIEW_HWND.load(Relaxed) as HWND, WM_REFERENCES, 0, 0);
+        }
+        Some(13) => crate::help::show(FRAME.load(Relaxed) as HWND),
+        Some(14) => use_in_map(false),
         _ => {}
     }
 }
@@ -773,14 +842,14 @@ pub unsafe fn more_menu(owner: HWND, at: POINT) {
 unsafe fn selection_menu(hwnd: HWND, at: POINT) {
     let s = status();
     let entries = [
-        ("Group\tCtrl+G", s.can_group()),
-        ("Ungroup\tCtrl+Shift+G", s.groups > 0),
-        ("Delete\tDel", s.selected > 0),
-        ("", false),
-        ("Select all\tCtrl+A", true),
-        ("Deselect\tEsc", s.selected > 0),
+        ("Group\tCtrl+G", s.can_group(), false),
+        ("Ungroup\tCtrl+Shift+G", s.groups > 0, false),
+        ("Delete\tDel", s.selected > 0, false),
+        ("", false, false),
+        ("Select all\tCtrl+A", true, false),
+        ("Deselect\tEsc", s.selected > 0, false),
     ];
-    match popup_menu(hwnd, at, &entries, None) {
+    match popup_menu(hwnd, at, &entries) {
         Some(0) => group(true),
         Some(1) => group(false),
         Some(2) => delete(),
@@ -806,7 +875,7 @@ pub unsafe fn on_key(msg: &MSG) -> bool {
         return false;
     }
     let handled = handle_key(msg);
-    crate::strip::update(false);
+    crate::toolbar::update();
     handled
 }
 
@@ -837,7 +906,7 @@ unsafe fn handle_key(msg: &MSG) -> bool {
         KEY_P if !ctrl => set_tool(Tool::Place),
         KEY_S if !ctrl => set_tool(Tool::Select),
         KEY_L if !ctrl => set_tool(Tool::Lasso),
-        KEY_R if !ctrl => crate::strip::press_reference(),
+        KEY_R if !ctrl => crate::toolbar::press_reference(),
         KEY_B if !ctrl => overlay::toggle_blocked(),
         // The rest is the editor's while it paints.
         _ if !mode() => return false,
@@ -882,7 +951,7 @@ unsafe extern "system" fn view_proc(hwnd: HWND, msg: u32, wparam: usize, lparam:
     let handled = catch_unwind(AssertUnwindSafe(|| {
         let handled = on_view_message(hwnd, msg, wparam, lparam);
         if (WM_MOUSEMOVE..=WM_LBUTTONDBLCLK).contains(&msg) || msg == WM_RBUTTONUP || msg == WM_CAPTURECHANGED {
-            crate::strip::update(false);
+            crate::toolbar::update();
         }
         handled
     }));
@@ -905,13 +974,17 @@ unsafe fn on_view_message(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) ->
     match msg {
         WM_LAYOUT => {
             let tagged = TAGGED.load(Relaxed);
-            crate::strip::show(hwnd, tagged);
-            crate::layer_buttons::show(!tagged);
             crate::palette_view::show_button(tagged);
+            crate::toolbar::update();
             Some(0)
         }
-        WM_WINDOWPOSCHANGING => {
-            crate::strip::resize(hwnd, &mut *(lparam as *mut WINDOWPOS));
+        WM_REFERENCES => {
+            crate::toolbar::open_reference_panel();
+            Some(0)
+        }
+        // The toolbar has more or less space now.
+        WM_SIZE => {
+            PostMessageW(hwnd, WM_LAYOUT, 0, 0);
             None
         }
         WM_SETCURSOR if lparam as usize & 0xffff == HTCLIENT && mode() => {
@@ -1177,10 +1250,14 @@ impl Mapper {
     fn status(&self) -> Status {
         let (tileset, other_tileset) = (self.tileset_label.clone(), self.active_tileset() != 0);
         let mut status = Status { selected: self.selected.len(), tileset, other_tileset, ..Default::default() };
+        let now = unsafe { GetTickCount() };
+        status.note = self.note.as_ref().filter(|note| now.wrapping_sub(note.1) < NOTE_TIME).map(|note| note.0.clone());
         if let Some(references) = self.references.get(&self.map_id) {
             status.references = references.list.len();
             status.references_shown = references.shown && !references.list.is_empty();
-            status.reference_opacity = references.selected.and_then(|i| references.list.get(i)).map(|r| r.opacity);
+            if let Some(r) = references.selected.and_then(|i| references.list.get(i)) {
+                (status.reference_name, status.reference_opacity) = (r.file.clone(), Some(r.opacity));
+            }
             if tool() == Tool::Reference {
                 (status.can_undo, status.can_redo) = (references.can_undo(), references.can_redo());
                 return status;
@@ -1291,8 +1368,16 @@ impl Mapper {
             None if self.hold.is_some() => self.hold.map_or(IDC_ARROW, hold_cursor),
             None if self.hovered.is_some() => IDC_SIZEALL,
             None if tool() == Tool::Lasso => IDC_CROSS,
+            // The palette has nothing that can be placed.
+            None if tool() == Tool::Place && !self.places() => IDC_NO,
             None => IDC_ARROW,
         }
+    }
+
+    /// True when the palette has tiles that the Place tool can place.
+    fn places(&self) -> bool {
+        let view = VIEW.load(Relaxed) as *const u8;
+        !view.is_null() && unsafe { palette::brush(view, self.active_tileset() != 0) }.is_some_and(|b| self.draws(&b))
     }
 
     /// Where the brush under the mouse goes, if it shows.
@@ -1666,6 +1751,9 @@ impl Mapper {
         }
         let map = self.map();
         if if back { map.undo() } else { map.redo() } {
+            let (before, after) = map.last_step(back);
+            let note = format!("{}: {}", if back { "Undone" } else { "Redone" }, describe(before, after));
+            self.note = Some((note, unsafe { GetTickCount() }));
             mark_modified();
             overlay::redraw();
         } else {
@@ -1724,6 +1812,21 @@ fn hold_cursor(hold: Hold) -> usize {
         Hold::Corner(0 | 2) => IDC_SIZENWSE,
         Hold::Corner(_) => IDC_SIZENESW,
     }
+}
+
+/// What turned the sprites `before` into `after`, such as "moved 3 objects".
+fn describe(before: &[Sprite], after: &[Sprite]) -> String {
+    if before.len() != after.len() {
+        let what = if after.len() > before.len() { "placed" } else { "deleted" };
+        return format!("{what} {}", objects(after.len().abs_diff(before.len())));
+    }
+    let count = |changed: fn(&Sprite, &Sprite) -> bool| before.iter().zip(after).filter(|(a, b)| changed(a, b)).count();
+    let moved = count(|a, b| (a.x, a.y) != (b.x, b.y));
+    if moved > 0 {
+        return format!("moved {}", objects(moved));
+    }
+    let grouped = before.iter().zip(after).any(|(a, b)| a.group != b.group && b.group != 0);
+    format!("{} {}", if grouped { "grouped" } else { "ungrouped" }, objects(count(|a, b| a.group != b.group)))
 }
 
 /// Sprite `index` of `sprites` and the others of its group.

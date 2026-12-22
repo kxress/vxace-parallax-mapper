@@ -28,13 +28,13 @@ When you save a project, the editor copies its `RGSS301.dll` into the project's 
 1. Open the map.
 2. Click **Use mapper...** on the toolbar. It asks first; click OK.
 
-That adds the tag `<integrated parallax>` to the map's note. The mapper changes only maps with the tag, so leave it out of maps you made without the mapper. **Stop using the mapper in this map...**, in the menu at the right end of the bar, takes the tag out again.
+That adds the tag `<integrated parallax>` to the map's note. The mapper changes only maps with the tag, so leave it out of maps you made without the mapper. **Stop using the mapper in this map...**, in the **Mapper** menu, takes the tag out again.
 
-A map with the tag has a bar over it. In the other maps, the toolbar has the two buttons that show and hide [the fog layers](#show-other-fog-layers), and **Use mapper...**.
+In a map with the tag, the toolbar has the mapper's buttons after the editor's own:
 
-![The bar, with a group selected](docs/bar.png)
+![The toolbar, with a group selected](docs/toolbar.png)
 
-The first row has the tools and commands. The second row says what the mouse and keys do at the moment. Point at a button to read what it does, or click **Help** for all of it on one page.
+The first two show and hide [the fog layers](#show-other-fog-layers), as in the other maps. The **Mapper** menu lists every command with its key, and **How to use the mapper...** has all of it on one page. While one of the mapper's tools is on, the left end of the status bar shows key hints.
 
 ## Place tiles
 
@@ -42,21 +42,20 @@ The first row has the tools and commands. The second row says what the mouse and
 2. Click the map. The tiles go where the mouse is, and follow it until you release the button.
 3. Save the project.
 
-What one click places is an object. Four tools share the map view:
+What one click places is an object. The mapper adds these tools to the editor's own:
 
 | Tool | Key | A click on the map |
 |------|-----|--------------------|
-| Paint map | M | does what it does in the editor without the mapper |
 | Place | P | places the tiles selected in the palette |
 | Select | S | selects the object under the mouse; drag to move it, or drag from empty ground to select with a rectangle |
-| Lasso | L | drag to draw a line around the objects to select |
+| Lasso | L, or Alt+drag with any tool | drag to draw a line around the objects to select |
 
-Choosing one of the editor's own modes or drawing tools goes back to Paint map. Selecting tiles in the palette goes from Select or Lasso to Place.
+To paint on the grid again, click the editor's pencil or any of its other tools, press M, or click the mapper's tool a second time. Selecting tiles in the palette goes from Select or Lasso to Place.
 
 | Input | Does |
 |-------|------|
 | Shift+click | adds an object to the selection, or takes it out |
-| Ctrl+click, Alt+drag | select like Select and Lasso, with any tool |
+| Ctrl+click | selects like Select, with any tool |
 | Ctrl+A | selects all objects |
 | Right click | opens a menu for the selection; with Place, copies a map tile to the palette, as usual |
 | Arrows | move the selection one pixel, or one tile with Shift |
@@ -71,9 +70,11 @@ Choosing one of the editor's own modes or drawing tools goes back to Paint map. 
 
 A blue outline shows what a click would select, and an orange frame goes around a group.
 
-**Tiles from**, on the bar, has the palette show another tileset, and you can place objects from it on any map. An object goes by the star and passage settings of the tileset it came from. The map keeps its own tileset: Paint map always shows that one, and so does the palette after a right click copies a map tile. In another tileset, tab A has only the tiles of A5.
+The editor's **Undo** button and Ctrl+Z take back what you did with the kind of tool in use: objects with the mapper's tools, and painted tiles with the editor's. The editor can't redo painted tiles, so **Redo** is only for objects and reference images.
 
-To place an object that doesn't fill a rectangle, leave tiles out of the selection. Select the rectangle around the object, click the button to the right of the palette's E tab, then click or drag over the tiles you don't want. They turn dark, with a red X. Click one again to put it back. The tiles stay out after you turn the button off. While it is on, you can still select other tiles by starting outside the current selection. A new selection has all its tiles. The editor's own drawing tools skip the left out tiles too, and leave the map as it was there.
+The arrow beside the palette's E tab chooses another tileset for new objects, and the palette has an orange frame then. You can place objects from it on any map. An object goes by the star and passage settings of the tileset it came from. The map keeps its own tileset: the palette goes back to it when you paint on the grid, and after a right click copies a map tile. In another tileset, tab A has only the tiles of A5.
+
+To place an object that doesn't fill a rectangle, leave tiles out of the selection. Select the rectangle around the object, then right-click the tiles you don't want in the palette, or drag over them with the right button. Do it again to put them back. A new selection has all its tiles. The editor's own drawing tools skip the left out tiles too, and leave the map as it was there.
 
 Tiles with the star in the tileset's passage settings go above the player, and the others below it, as when you paint them. So a tree whose top has the star and whose trunk doesn't is one object, with its top over the player and its trunk under. Where objects overlap, the one whose bottom edge is lower on the map covers the other. With the same bottom edge, the one placed later is on top.
 
@@ -99,11 +100,11 @@ Saving a map whose objects changed replaces these blocks and images. It also rep
 
 A reference image shows over the map with every tool. Only the editor shows it. It is never in the map, the parallax or the packed game.
 
-1. Click the arrow beside **Reference**, on the bar, then **Add image...**. It takes PNG, JPEG, BMP, GIF and TIFF. The image goes to the map's top left corner at its own size, where the game shows a parallax.
+1. Click the picture button on the toolbar, then **Add image...**. It takes PNG, JPEG, BMP, GIF and TIFF. The image goes to the map's top left corner at its own size, where the game shows a parallax.
 2. To cover a map of another size, click **Cover map**. The image keeps its shape, so some of it can be outside the map.
 3. Set its **Opacity**.
 
-**Reference**, or the R key, shows and hides the image. **Move or resize**, in the same panel, lets you drag the image or one of its corners, until you press Esc or click **Done**. **Original size** puts it back at the top left corner at its own size.
+After that, the picture button, or the R key, shows and hides the image, and the arrow beside it opens the panel. **Move or resize**, in the same panel, lets you drag the image or one of its corners, until you press Esc or click **Done**. **Original size** puts it back at the top left corner at its own size.
 
 A map can have more than one image. Each map remembers its own, in the project's `.references` folder, which holds copies. The dot keeps the folder out of what **Compress Game Data** packs.
 
@@ -125,7 +126,7 @@ Placed tiles never open a cell that the map's own tiles block. Their other setti
 
 Passage comes from the tileset the object came from, which is the one in the map's Map Properties unless you chose another. Two tilesets can share an image and have different settings. If placed tiles ignore the star or the X, check that you set them in that tileset.
 
-**Blocked**, on the bar, shows in red the cells that the objects block, and those that the tiles you are placing would.
+The B key, or the button with the red sign, shows in red the cells that the objects block, and those that the tiles you are placing would.
 
 A change to the tileset reaches the regions of a map when you open that map and save. If you resize or shift a map in Map Properties, the placed tiles don't move with it.
 
@@ -147,13 +148,13 @@ depth: 100
 
 | Key | Button | Shows or hides |
 |-----|--------|----------------|
-| F2  | first on the toolbar, or **Below** on the bar | layers below the player |
-| F3  | second on the toolbar, or **Above** on the bar | layers above the player |
+| F2  | first of the mapper's | layers below the player |
+| F3  | second of the mapper's | layers above the player |
 | F4  |        | all layers |
 
 ## Limits
 
-- Autotiles, the tiles of A1 to A4, can't be placed. They are for painting ground and walls on the grid; the mapper is for objects such as trees and bushes. Clicking with only autotiles selected beeps.
+- Autotiles, the tiles of A1 to A4, can't be placed. They are for painting ground and walls on the grid; the mapper is for objects such as trees and bushes. The palette darkens them while Place is on.
 - Only fog layers with `move: 32` and `zoom: 100` are drawn, the ones fixed to the map. A layer that scrolls at its own speed has no fixed place in the editor.
 - Opacity and blend are drawn; hue and tone are not.
 - Images must be PNG.

@@ -1,5 +1,6 @@
-// Draws this DLL's own windows: shapes with smooth edges, text, the icons
-// and the keys of shortcuts, in the colors of the editor's toolbars.
+// This DLL's own windows: their classes and tooltips, and what they draw,
+// which is shapes with smooth edges, text, the icons and the keys of
+// shortcuts, in the colors of the editor's toolbars.
 
 use crate::fog_image::Pixels;
 use crate::sys::*;
@@ -9,7 +10,6 @@ use std::cell::RefCell;
 pub const TEXT: u32 = 0x1e395b;
 pub const TEXT_SOFT: u32 = 0x5b7494;
 pub const TEXT_OFF: u32 = 0x9aabc0;
-pub const LINE: u32 = 0x9ebce2;
 pub const BORDER: u32 = 0x7f9dc4;
 pub const INK: u32 = 0x27486f;
 pub const BLUE: u32 = 0x5b9bdf;
@@ -39,6 +39,101 @@ fn font(font: Font) -> HGDIOBJ {
         }
         *slot as HGDIOBJ
     })
+}
+
+/// Registers a window class of this DLL's.
+pub unsafe fn register(name: &str, proc: WNDPROC) -> bool {
+    let wide_name = wide(name);
+    let class = WNDCLASSW {
+        style: 0,
+        wnd_proc: proc,
+        cls_extra: 0,
+        wnd_extra: 0,
+        instance: crate::self_module(),
+        icon: core::ptr::null_mut(),
+        cursor: LoadCursorW(core::ptr::null_mut(), IDC_ARROW as *const u16),
+        background: core::ptr::null_mut(),
+        menu_name: core::ptr::null(),
+        class_name: wide_name.as_ptr(),
+    };
+    let done = RegisterClassW(&class) != 0;
+    if !done {
+        crate::log!("could not register the window class {name}");
+    }
+    done
+}
+
+/// Shows each text of `areas` as a tooltip over its part of `window`.
+/// Returns the tooltips' window, or null.
+pub unsafe fn add_tips(window: HWND, areas: &[(RECT, &str)]) -> HWND {
+    let init = INITCOMMONCONTROLSEX { size: core::mem::size_of::<INITCOMMONCONTROLSEX>() as u32, icc: ICC_BAR_CLASSES };
+    InitCommonControlsEx(&init);
+    let tips = CreateWindowExW(
+        WS_EX_TOPMOST,
+        wide("tooltips_class32").as_ptr(),
+        core::ptr::null(),
+        WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
+        CW_USEDEFAULT,
+        CW_USEDEFAULT,
+        CW_USEDEFAULT,
+        CW_USEDEFAULT,
+        window,
+        core::ptr::null_mut(),
+        crate::self_module(),
+        core::ptr::null(),
+    );
+    if tips.is_null() {
+        return tips;
+    }
+    // A width, however large, lets a tooltip have more than one line.
+    SendMessageW(tips, TTM_SETMAXTIPWIDTH, 0, 420);
+    for (i, &(rect, tip)) in areas.iter().enumerate() {
+        // The tooltip control keeps its own copy of the text.
+        let text = wide(tip);
+        let info = TOOLINFOW {
+            size: core::mem::size_of::<TOOLINFOW>() as u32,
+            flags: TTF_SUBCLASS,
+            hwnd: window,
+            id: i,
+            rect,
+            instance: core::ptr::null_mut(),
+            text: text.as_ptr(),
+        };
+        SendMessageW(tips, TTM_ADDTOOLW, 0, &info as *const TOOLINFOW as isize);
+    }
+    tips
+}
+
+/// Moves the tooltips `tips` of `window` to `areas`, in the order they were
+/// added.
+pub unsafe fn move_tips(tips: HWND, window: HWND, areas: &[(RECT, &str)]) {
+    for (id, &(rect, _)) in areas.iter().enumerate() {
+        let info = TOOLINFOW {
+            size: core::mem::size_of::<TOOLINFOW>() as u32,
+            flags: TTF_SUBCLASS,
+            hwnd: window,
+            id,
+            rect,
+            instance: core::ptr::null_mut(),
+            text: core::ptr::null(),
+        };
+        SendMessageW(tips, TTM_NEWTOOLRECTW, 0, &info as *const TOOLINFOW as isize);
+    }
+}
+
+/// `text`, cut to fit in `width` pixels.
+pub fn fit(text: &str, width: i32, text_width: impl Fn(&str) -> i32) -> String {
+    if text_width(text) <= width {
+        return text.to_string();
+    }
+    let mut cut: String = text.to_string();
+    while cut.pop().is_some() {
+        let short = format!("{}...", cut.trim_end());
+        if text_width(&short) <= width {
+            return short;
+        }
+    }
+    String::new()
 }
 
 /// An image in memory that both this code and GDI's text draw on.
@@ -87,14 +182,6 @@ impl Canvas {
     /// Copies the canvas to the top left corner of `dc`.
     pub unsafe fn show(&self, dc: HDC) {
         BitBlt(dc, 0, 0, self.width, self.height, self.dc, 0, 0, SRCCOPY);
-    }
-
-    /// Copies `other` to (`x`, `y`).
-    pub fn copy(&mut self, other: &Canvas, x: i32, y: i32) {
-        unsafe {
-            BitBlt(self.dc, x, y, other.width, other.height, other.dc, 0, 0, SRCCOPY);
-            GdiFlush();
-        }
     }
 
     fn pixel(&mut self, x: i32, y: i32) -> Option<&mut u32> {
@@ -148,17 +235,6 @@ impl Canvas {
         self.shape((x, y, x + w, y + h), |_| color, 1.0, |px, py| (round_distance(px, py, x + 0.5, y + 0.5, w - 1.0, h - 1.0, r)).abs() - 0.5);
     }
 
-    /// A checkbox with its top left corner at (`x`, `y`).
-    pub fn checkbox(&mut self, x: i32, y: i32, checked: bool) {
-        let (left, top, size) = (x as f32, y as f32, CHECKBOX as f32);
-        let (fill, edge) = if checked { (BLUE, INK) } else { (0xffffff, BORDER) };
-        self.round_rect(left, top, size, size, 2.5, edge, edge);
-        self.round_rect(left + 1.0, top + 1.0, size - 2.0, size - 2.0, 1.5, fill, fill);
-        if checked {
-            Pen { canvas: self, x: left, y: top, alpha: 1.0 }.line(&[(3.2, 6.7), (5.6, 9.1), (9.9, 4.2)], 1.9, 0xffffff);
-        }
-    }
-
     /// A slider `w` pixels wide with its left at `x`, at `part` of its way.
     pub fn slider(&mut self, x: i32, middle: i32, w: i32, part: f32, on: bool) {
         let (x, middle, w) = (x as f32, middle as f32, w as f32);
@@ -208,15 +284,6 @@ impl Canvas {
         at
     }
 
-    pub fn rich_width(&self, text: &str) -> i32 {
-        let width = |part| match part {
-            Part::Text(t) => self.text_width(t, Font::Normal),
-            Part::Key(k) => self.text_width(k, Font::Normal) + KEY_PAD * 2 + KEY_GAP,
-            Part::Plus => self.text_width("+", Font::Normal) + 2 - KEY_GAP,
-        };
-        rich_parts(text).into_iter().map(width).sum()
-    }
-
     /// Draws `key` as a key of a keyboard.
     fn key(&mut self, x: i32, middle: i32, key: &str) -> i32 {
         let w = self.text_width(key, Font::Normal) + KEY_PAD * 2;
@@ -229,8 +296,6 @@ impl Canvas {
     }
 }
 
-/// The width and height of a checkbox.
-pub const CHECKBOX: i32 = 13;
 const KEY_PAD: i32 = 5;
 const KEY_GAP: i32 = 3;
 
@@ -302,7 +367,6 @@ pub enum Icon {
     Select,
     Lasso,
     Grid,
-    Undo,
     Redo,
     Group,
     Ungroup,
@@ -310,7 +374,6 @@ pub enum Icon {
     Below,
     Above,
     Blocked,
-    Help,
     More,
     Picture,
     AddPicture,
@@ -373,8 +436,8 @@ impl Pen<'_> {
         }
     }
 
-    fn back_arrow(&mut self, mirror: bool) {
-        let m = |(x, y): Point| if mirror { (16.0 - x, y) } else { (x, y) };
+    fn forward_arrow(&mut self) {
+        let m = |(x, y): Point| (16.0 - x, y);
         let arc: Vec<Point> = (0..=20).map(|i| (-90.0 + 200.0 * i as f32 / 20.0_f32).to_radians()).map(|a: f32| m((8.6 + 4.2 * a.cos(), 8.8 + 3.8 * a.sin()))).collect();
         self.line(&arc, 1.9, INK);
         self.line(&[m((8.6, 5.0)), m((4.6, 5.0))], 1.9, INK);
@@ -421,8 +484,7 @@ pub fn icon(canvas: &mut Canvas, icon: Icon, x: i32, y: i32, on: bool) {
                 p.line(&[(2.0, at), (14.0, at)], 0.9, INK);
             }
         }
-        Icon::Undo => p.back_arrow(false),
-        Icon::Redo => p.back_arrow(true),
+        Icon::Redo => p.forward_arrow(),
         Icon::Group | Icon::Ungroup => {
             let apart = if icon == Icon::Ungroup { 1.4 } else { 0.0 };
             p.square(3.6 - apart, 3.6 - apart, 5.6, BLUE_LIGHT, INK);
@@ -442,13 +504,6 @@ pub fn icon(canvas: &mut Canvas, icon: Icon, x: i32, y: i32, on: bool) {
             p.circle((8.0, 8.0), 6.5, RED);
             p.circle((8.0, 8.0), 4.5, 0xfdeceb);
             p.line(&[(4.4, 4.4), (11.6, 11.6)], 2.0, RED);
-        }
-        Icon::Help => {
-            p.circle((8.0, 8.0), 6.8, INK);
-            p.circle((8.0, 8.0), 5.9, BLUE);
-            p.arc((8.0, 6.3), (1.9, 1.9), -180.0, 60.0, 1.5, 0xffffff);
-            p.line(&[(8.9, 7.9), (8.0, 8.8), (8.0, 9.6)], 1.5, 0xffffff);
-            p.circle((8.0, 11.8), 1.0, 0xffffff);
         }
         Icon::Picture | Icon::AddPicture => {
             let small = icon == Icon::AddPicture;
@@ -514,6 +569,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn long_names_are_cut_to_fit() {
+        assert_eq!(fit("013: Town", 60, |t| t.len() as i32 * 6), "013: Town");
+        assert_eq!(fit("013: A very long name", 60, |t| t.len() as i32 * 6), "013: A...");
+    }
+
+    #[test]
     fn brackets_become_keys() {
         assert_eq!(
             rich_parts("[Ctrl+G] groups, [Del] removes"),
@@ -527,7 +588,7 @@ mod tests {
     #[ignore]
     fn preview_icons() {
         use Icon::*;
-        let all = [Paint, Place, Select, Lasso, Grid, Undo, Redo, Group, Ungroup, Delete, Below, Above, Blocked, Help, More, Picture, AddPicture, Cover, Actual, Move, Done];
+        let all = [Paint, Place, Select, Lasso, Grid, Redo, Group, Ungroup, Delete, Below, Above, Blocked, More, Picture, AddPicture, Cover, Actual, Move, Done];
         let mut c = Canvas::new(all.len() as i32 * 24 + 8, 60);
         c.gradient(0, 0, c.width, c.height, 0xe3efff, 0xc6dfff);
         for (i, &i2) in all.iter().enumerate() {

@@ -11,10 +11,11 @@ mod fog_note;
 mod forward;
 mod game_runtime;
 mod help;
+mod hints;
 mod hotkeys;
-mod layer_buttons;
 mod log;
 mod mapper;
+mod native;
 mod overlay;
 mod palette;
 mod palette_view;
@@ -26,9 +27,9 @@ mod references;
 mod regions;
 mod ruby;
 mod sprites;
-mod strip;
 mod sys;
 mod tileset;
+mod toolbar;
 mod ui;
 
 use core::ffi::{c_char, c_void, CStr};
@@ -97,9 +98,9 @@ pub unsafe extern "C" fn RGSSInitialize3(_module: HMODULE) -> usize {
     game_runtime::install();
     if overlay::install() {
         hotkeys::install();
-        layer_buttons::install();
+        native::install();
+        toolbar::install();
         palette_view::install();
-        strip::install();
         reference_panel::install();
         help::install();
     }
