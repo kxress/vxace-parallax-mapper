@@ -101,7 +101,7 @@ Saving a map whose objects changed replaces these blocks and images. It also rep
 A reference image shows over the map with every tool. Only the editor shows it. It is never in the map, the parallax or the packed game.
 
 1. Choose **Reference** and click **Add image...**. It takes PNG, JPEG, BMP, GIF and TIFF. The image goes to the map's top left corner at its own size, where the game shows a parallax.
-2. Click **Stretch to map** to make the image exactly as large as the map, even if that changes its shape.
+2. To cover a map of another size, click **Stretch to map**. This can change the image's shape.
 3. Set its **Opacity**.
 
 Drag the image to move it, or a corner to resize it. **1:1** puts it back at the top left corner at its own size.
