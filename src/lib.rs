@@ -20,6 +20,8 @@ mod palette;
 mod palette_view;
 mod passage;
 mod patch;
+mod picture;
+mod references;
 mod regions;
 mod ruby;
 mod sprites;

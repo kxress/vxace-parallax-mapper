@@ -43,6 +43,12 @@ pub enum Command {
     Help,
     More,
     Tileset,
+    ShowReferences,
+    AddReference,
+    MatchReference,
+    FitReference,
+    /// The slider for a reference image's opacity.
+    Opacity,
 }
 
 struct Item {
@@ -67,6 +73,7 @@ const GROUPS: [&[Item]; 6] = [
         item(Command::Tool(Tool::Place), Icon::Place, "Place", 2, "Place (P)\nPuts the tiles selected in the palette anywhere on the map, as one object."),
         item(Command::Tool(Tool::Select), Icon::Select, "Select", 2, "Select (S)\nClick an object to select it and drag to move it.\nDrag from empty ground to select with a rectangle."),
         item(Command::Tool(Tool::Lasso), Icon::Lasso, "Lasso", 2, "Lasso (L)\nDraw a line around the objects to select."),
+        item(Command::Tool(Tool::Reference), Icon::Picture, "Reference", 2, "Reference (R)\nLays an image over the map to trace.\nOnly the editor shows it, never the game."),
     ],
     &[item(Command::Snap, Icon::Grid, "Snap", 1, "Snap to grid (G)\nObjects you place or move line up with the map's grid.\nHold Shift to do the opposite.")],
     &[
@@ -82,6 +89,7 @@ const GROUPS: [&[Item]; 6] = [
         item(Command::Below, Icon::Below, "Below", 1, "Show layers below the player (F2)"),
         item(Command::Above, Icon::Above, "Above", 1, "Show layers above the player (F3)\nTiles with the star in the tileset go there."),
         item(Command::Blocked, Icon::Blocked, "Blocked", 1, "Show blocked cells (B)\nThe cells the objects block in game, by the X in the tileset."),
+        item(Command::ShowReferences, Icon::Picture, "Reference", 1, "Show the reference image (V)"),
     ],
     &[
         item(Command::Help, Icon::Help, "Help", 1, "How to use the parallax mapper"),
@@ -99,6 +107,19 @@ const TILESET_LABEL: &str = "Tiles from";
 const TILESET_TIP: &str = "Tileset for new objects\nThe palette shows its tiles until you go back to Paint map.\nThe map keeps its own tileset.";
 const TILESET_TEXT: [i32; 4] = [200, 170, 110, 60];
 const TILESET: i32 = 1000;
+/// What takes the tileset list's place with the Reference tool: these
+/// buttons, then the opacity of the image. EXTRA is the first button's place
+/// for HOVER and PRESSED.
+const REFERENCE_ITEMS: [Item; 3] = [
+    item(Command::AddReference, Icon::AddPicture, "Add image...", 2, "Add a reference image\nPNG, JPEG, BMP, GIF or TIFF. The project keeps a copy, which does not go into the game."),
+    item(Command::MatchReference, Icon::Actual, "1:1", 1, "Original size, from the map's top left corner\nFor a parallax or a picture as large as the map."),
+    item(Command::FitReference, Icon::Fit, "Fit to map", 1, "Fit to map\nMakes the image as large as the map."),
+];
+const EXTRA: i32 = 2000;
+const OPACITY: i32 = 3000;
+const OPACITY_LABEL: &str = "Opacity";
+const OPACITY_TIP: &str = "Opacity of the reference image";
+const SLIDER_W: [i32; 4] = [120, 110, 90, 60];
 
 struct Button {
     item: &'static Item,
@@ -115,6 +136,20 @@ struct Layout {
     tileset_label: Option<i32>,
     /// The tileset list: its left, its width and its text.
     tileset: Option<(i32, i32, String)>,
+    /// REFERENCE_ITEMS, where OPACITY_LABEL goes, and the slider's left and
+    /// width.
+    extras: Vec<Button>,
+    opacity_label: Option<i32>,
+    slider: Option<(i32, i32)>,
+}
+
+/// What follows the group SHOW.
+#[derive(Clone, PartialEq)]
+enum After {
+    Nothing,
+    /// The tileset list, with this text.
+    Tileset(String),
+    Reference,
 }
 
 /// `text`, cut to fit in `width` pixels.
@@ -132,11 +167,11 @@ fn fit(text: &str, width: i32, text_width: impl Fn(&str) -> i32) -> String {
     String::new()
 }
 
-/// Places the buttons in `width` pixels, and a list with the text `tileset`
-/// if there is one. When they do not fit, labels go away in steps, from level
+/// Places the buttons in `width` pixels, with `after` after the group SHOW.
+/// When they do not fit, labels go away in steps, from level
 /// 0 to 3.
-fn layout(width: i32, tileset: Option<&str>, text_width: impl Fn(&str) -> i32) -> Layout {
-    let empty = || Layout { buttons: Vec::new(), lines: Vec::new(), show_label: None, tileset_label: None, tileset: None };
+fn layout(width: i32, after: &After, text_width: impl Fn(&str) -> i32) -> Layout {
+    let empty = || Layout { buttons: Vec::new(), lines: Vec::new(), show_label: None, tileset_label: None, tileset: None, extras: Vec::new(), opacity_label: None, slider: None };
     let mut result = empty();
     for level in 0..=3 {
         let button_width = |item: &Item| match item.level >= level {
@@ -163,7 +198,23 @@ fn layout(width: i32, tileset: Option<&str>, text_width: impl Fn(&str) -> i32) -
                 l.buttons.push(Button { item, x, w, labeled: item.level >= level });
                 x += w;
             }
-            if let (SHOW, Some(name)) = (g, tileset) {
+            if let (SHOW, After::Reference) = (g, after) {
+                l.lines.push(x + GAP);
+                x += 2 * GAP + 2;
+                for item in &REFERENCE_ITEMS {
+                    let w = button_width(item);
+                    l.extras.push(Button { item, x, w, labeled: item.level >= level });
+                    x += w;
+                }
+                x += 6;
+                if level <= 1 {
+                    l.opacity_label = Some(x);
+                    x += text_width(OPACITY_LABEL) + 8;
+                }
+                l.slider = Some((x, SLIDER_W[level as usize]));
+                x += SLIDER_W[level as usize] + 8 + text_width("100%");
+            }
+            if let (SHOW, After::Tileset(name)) = (g, after) {
                 l.lines.push(x + GAP);
                 x += 2 * GAP + 2;
                 if level <= 1 {
@@ -192,7 +243,9 @@ fn enabled(command: Command, s: &Status) -> bool {
         Command::Redo => s.can_redo,
         Command::Group => s.can_group(),
         Command::Ungroup => s.groups > 0,
-        Command::Delete => s.selected > 0,
+        Command::Delete => s.selected > 0 || (s.tool == Tool::Reference && s.reference_opacity.is_some()),
+        Command::ShowReferences => s.references > 0,
+        Command::MatchReference | Command::FitReference | Command::Opacity => s.reference_opacity.is_some(),
         Command::Snap => s.tool != Tool::Paint,
         _ => true,
     }
@@ -205,14 +258,18 @@ fn checked(command: Command, s: &Status) -> bool {
         Command::Below => s.shown.0,
         Command::Above => s.shown.1,
         Command::Blocked => s.blocked,
+        Command::ShowReferences => s.references_shown,
         _ => false,
     }
 }
 
-/// The text of the tileset list, which shows while the tools work on
-/// objects.
-fn listed_tileset(s: &Status) -> Option<&str> {
-    (s.tool != Tool::Paint && !s.tileset.is_empty()).then_some(s.tileset.as_str())
+fn after(s: &Status) -> After {
+    match s.tool {
+        Tool::Paint => After::Nothing,
+        Tool::Reference => After::Reference,
+        _ if s.tileset.is_empty() => After::Nothing,
+        _ => After::Tileset(s.tileset.clone()),
+    }
 }
 
 fn objects(n: usize) -> String {
@@ -221,6 +278,14 @@ fn objects(n: usize) -> String {
 
 /// What is going on, and what the user can do now. Text in brackets is keys.
 fn hint(s: &Status) -> (String, Vec<&'static str>) {
+    if s.tool == Tool::Reference {
+        let hints = match (s.references, s.reference_opacity) {
+            (0, _) => vec!["Add image puts a picture over the map to trace", "Only the editor shows it, never the game"],
+            (_, None) => vec!["Click an image to move or resize it"],
+            _ => vec!["Drag to move, or a corner to resize", if s.snap { "[Shift] off the grid" } else { "[Shift] on the grid" }, "[Del] remove", "[V] show or hide it with any tool"],
+        };
+        return ("Reference image".into(), hints);
+    }
     if let Some((x, y)) = s.moving {
         return (format!("Moving {} to {x}, {y}", objects(s.selected)), vec![if s.snap { "[Shift] off the grid" } else { "[Shift] on the grid" }]);
     }
@@ -274,7 +339,7 @@ fn render(width: i32, s: &Status, hover: Option<Command>, pressed: Option<Comman
     c.fill(0, ROW - 1, width, 1, ui::LINE);
     c.fill(0, ROW, width, HINT_ROW - 1, 0xf7faff);
     c.fill(0, HEIGHT - 1, width, 1, ui::LINE);
-    let l = layout(width, listed_tileset(s), |t| c.text_width(t, Font::Normal));
+    let l = layout(width, &after(s), |t| c.text_width(t, Font::Normal));
     for &x in &l.lines {
         c.fill(x, 7, 1, 18, 0x8fb0dc);
         c.fill(x + 1, 7, 1, 18, 0xffffff);
@@ -304,7 +369,19 @@ fn render(width: i32, s: &Status, hover: Option<Command>, pressed: Option<Comman
     let (x, w) = (first.x as f32 - 1.0, (last.x + last.w - first.x) as f32 + 2.0);
     c.round_rect(x, BUTTON_TOP as f32 - 1.0, w, BUTTON_H as f32 + 2.0, 4.0, 0xffffff, 0xe6effb);
     c.round_frame(x, BUTTON_TOP as f32 - 1.0, w, BUTTON_H as f32 + 2.0, 4.0, 0x9db9de);
-    for b in &l.buttons {
+    if let Some(x) = l.opacity_label {
+        c.text(x, BUTTON_TOP + BUTTON_H / 2, OPACITY_LABEL, Font::Normal, ui::TEXT_SOFT);
+    }
+    if let Some((x, w)) = l.slider {
+        let percent = s.reference_opacity.unwrap_or(50);
+        let (low, high) = (*crate::references::OPACITY.start() as f32, *crate::references::OPACITY.end() as f32);
+        let on = s.reference_opacity.is_some();
+        c.slider(x, BUTTON_TOP + BUTTON_H / 2, w, (percent as f32 - low) / (high - low), on);
+        if on {
+            c.text(x + w + 7, BUTTON_TOP + BUTTON_H / 2, &format!("{percent}%"), Font::Normal, ui::TEXT);
+        }
+    }
+    for b in l.buttons.iter().chain(&l.extras) {
         let command = b.item.command;
         let on = enabled(command, s);
         let down = pressed == Some(command) && hover == Some(command);
@@ -439,7 +516,7 @@ pub fn update(force: bool) {
     }
     let status = mapper::status();
     let before = LAST.with(|last| last.borrow_mut().replace(status.clone()));
-    if before.as_ref().map(|b| listed_tileset(b).map(String::from)) != Some(listed_tileset(&status).map(String::from)) {
+    if before.as_ref().map(after) != Some(after(&status)) {
         unsafe { place_tips(window) };
     }
     let changed = before != Some(status);
@@ -464,7 +541,7 @@ fn inner_width(hwnd: HWND) -> i32 {
 
 fn current_layout(hwnd: HWND) -> Layout {
     let c = Canvas::new(1, 1);
-    layout(inner_width(hwnd), listed_tileset(&mapper::status()), |t| c.text_width(t, Font::Normal))
+    layout(inner_width(hwnd), &after(&mapper::status()), |t| c.text_width(t, Font::Normal))
 }
 
 /// `inner` with the top and the sides of the frame around it.
@@ -487,7 +564,23 @@ fn button_at(hwnd: HWND, lparam: isize) -> i32 {
     if l.tileset.as_ref().is_some_and(|(left, w, _)| (*left..left + w).contains(&x)) {
         return TILESET;
     }
+    if l.slider.is_some_and(|(left, w)| (left..left + w).contains(&x)) {
+        return OPACITY;
+    }
+    if let Some(i) = l.extras.iter().position(|b| (b.x..b.x + b.w).contains(&x)) {
+        return EXTRA + i as i32;
+    }
     l.buttons.iter().position(|b| (b.x..b.x + b.w).contains(&x)).map_or(-1, |i| i as i32)
+}
+
+/// The opacity in percent that the slider has with the mouse where `lparam`
+/// says.
+fn opacity_at(hwnd: HWND, lparam: isize) -> Option<u8> {
+    let (left, w) = current_layout(hwnd).slider?;
+    let part = ((lparam as i16 as i32 - FRAME - left - 6) as f32 / (w - 12) as f32).clamp(0.0, 1.0);
+    let (low, high) = (*crate::references::OPACITY.start() as f32, *crate::references::OPACITY.end() as f32);
+    // In steps of 5, which are easy to find again.
+    Some(((low + (high - low) * part) / 5.0).round() as u8 * 5)
 }
 
 unsafe fn handle(hwnd: HWND, msg: u32, lparam: isize) -> Option<isize> {
@@ -503,6 +596,8 @@ unsafe fn handle(hwnd: HWND, msg: u32, lparam: isize) -> Option<isize> {
             let l = current_layout(hwnd);
             let command = |state: &AtomicI32| match state.load(Relaxed) {
                 TILESET => Some(Command::Tileset),
+                OPACITY => Some(Command::Opacity),
+                i if i >= EXTRA => l.extras.get((i - EXTRA) as usize).map(|b| b.item.command),
                 i => l.buttons.get(i as usize).map(|b| b.item.command),
             };
             framed(&render(inner_width(hwnd), &mapper::status(), command(&HOVER), command(&PRESSED))).show(dc);
@@ -519,6 +614,12 @@ unsafe fn handle(hwnd: HWND, msg: u32, lparam: isize) -> Option<isize> {
                 TrackMouseEvent(&mut track);
             }
             set(&HOVER, button_at(hwnd, lparam));
+            if PRESSED.load(Relaxed) == OPACITY {
+                if let Some(percent) = opacity_at(hwnd, lparam) {
+                    mapper::set_reference_opacity(percent, false);
+                    update(false);
+                }
+            }
         }
         WM_MOUSELEAVE => {
             TRACKING.store(false, Relaxed);
@@ -535,6 +636,10 @@ unsafe fn handle(hwnd: HWND, msg: u32, lparam: isize) -> Option<isize> {
                 SetCapture(hwnd);
                 set(&HOVER, button);
                 set(&PRESSED, button);
+                if let (OPACITY, Some(percent)) = (button, opacity_at(hwnd, lparam)) {
+                    mapper::set_reference_opacity(percent, true);
+                    update(false);
+                }
             }
         }
         WM_LBUTTONUP => {
@@ -542,10 +647,13 @@ unsafe fn handle(hwnd: HWND, msg: u32, lparam: isize) -> Option<isize> {
             if button >= 0 {
                 ReleaseCapture();
                 InvalidateRect(hwnd, core::ptr::null(), 0);
-                if button_at(hwnd, lparam) == button {
+                if button == OPACITY {
+                    mapper::save_references();
+                    mapper::focus_view();
+                } else if button_at(hwnd, lparam) == button {
                     let l = current_layout(hwnd);
-                    let b = &l.buttons[button as usize];
-                    if enabled(b.item.command, &mapper::status()) {
+                    let b = if button >= EXTRA { l.extras.get((button - EXTRA) as usize) } else { l.buttons.get(button as usize) };
+                    if let Some(b) = b.filter(|b| enabled(b.item.command, &mapper::status())) {
                         run(hwnd, b.item.command, b.x);
                     }
                 }
@@ -570,6 +678,11 @@ unsafe fn run(hwnd: HWND, command: Command, x: i32) {
         Command::Below => overlay::show(!overlay::shown().0, overlay::shown().1),
         Command::Above => overlay::show(overlay::shown().0, !overlay::shown().1),
         Command::Blocked => overlay::toggle_blocked(),
+        Command::ShowReferences => mapper::toggle_references(),
+        Command::AddReference => mapper::add_reference(),
+        Command::MatchReference => mapper::match_reference(),
+        Command::FitReference => mapper::fit_reference(),
+        Command::Opacity => {}
         Command::Help => crate::help::show(GetAncestor(hwnd, GA_ROOT)),
         Command::More => {
             let mut corner = POINT { x: x + FRAME, y: BUTTON_TOP + BUTTON_H + FRAME };
@@ -595,6 +708,10 @@ unsafe fn place_tips(hwnd: HWND) {
         l.buttons.iter().map(|b| (area(b.x, b.w), b.item.tip)).collect();
     // Always there, so that the tooltips keep their numbers.
     areas.push((l.tileset.map_or(RECT::default(), |(x, w, _)| area(x, w)), TILESET_TIP));
+    for (i, item) in REFERENCE_ITEMS.iter().enumerate() {
+        areas.push((l.extras.get(i).map_or(RECT::default(), |b| area(b.x, b.w)), item.tip));
+    }
+    areas.push((l.slider.map_or(RECT::default(), |(x, w)| area(x, w)), OPACITY_TIP));
     let tips = TIPS.load(Relaxed) as HWND;
     if tips.is_null() {
         TIPS.store(add_tips(hwnd, &areas) as usize, Relaxed);
@@ -624,15 +741,22 @@ mod tests {
 
     #[test]
     fn labels_go_away_as_the_bar_gets_narrow() {
-        let labels = |width| layout(width, None, text_width).buttons.iter().filter(|b| b.labeled).map(|b| b.item.label).collect::<Vec<_>>();
-        assert_eq!(labels(1600).len(), 12);
-        let narrow = labels(720);
+        let labels = |width| layout(width, &After::Nothing, text_width).buttons.iter().filter(|b| b.labeled).map(|b| b.item.label).collect::<Vec<_>>();
+        assert_eq!(labels(1600).len(), 14);
+        let narrow = labels(820);
         assert!(narrow.contains(&"Place") && !narrow.contains(&"Ungroup"), "{narrow:?}");
         assert!(labels(300).is_empty());
-        for (width, tileset) in [(470, None), (720, None), (900, None), (1600, None), (600, Some("010: A long tileset name")), (1600, Some("010: Snow"))] {
-            let l = layout(width, tileset, text_width);
+        let list = |name: &str| After::Tileset(name.into());
+        let nothing = After::Nothing;
+        for (width, after) in [(530, nothing.clone()), (820, nothing.clone()), (1000, nothing.clone()), (1600, nothing), (660, list("010: A long tileset name")), (1600, list("010: Snow")), (750, After::Reference), (1600, After::Reference)] {
+            let l = layout(width, &after, text_width);
             assert!(l.buttons.windows(2).all(|w| w[0].x + w[0].w <= w[1].x), "buttons overlap at {width}");
-            assert_eq!(l.tileset.is_some(), tileset.is_some());
+            assert_eq!(l.tileset.is_some(), matches!(after, After::Tileset(_)));
+            assert_eq!((l.slider.is_some(), l.extras.len()), if after == After::Reference { (true, 3) } else { (false, 0) });
+            if let Some((x, w)) = l.slider {
+                let help = l.buttons.iter().find(|b| b.item.command == Command::Help).unwrap().x;
+                assert!(l.extras.windows(2).all(|p| p[0].x + p[0].w <= p[1].x) && l.extras[2].x + l.extras[2].w <= x && x + w <= help, "the slider overlaps at {width}");
+            }
             if let Some((x, w, _)) = l.tileset {
                 let free = l.buttons.iter().all(|b| b.x + b.w <= x || x + w <= b.x);
                 assert!(free && x + w <= width, "the list overlaps at {width}");
@@ -661,6 +785,9 @@ mod tests {
         let group = Status { groups: 1, whole_group: true, ..two };
         assert_eq!(hint(&group).0, "Group of 2 selected");
         assert!(!all(&group).contains("[Ctrl+G]") && all(&group).contains("ungroup"));
+        let empty = Status { tool: Tool::Reference, ..Default::default() };
+        assert!(all(&empty).contains("Add image"));
+        assert!(all(&Status { references: 1, reference_opacity: Some(50), ..empty }).contains("corner to resize"));
     }
 
     /// cargo test preview_bar -- --ignored
@@ -669,6 +796,7 @@ mod tests {
     fn preview_bar() {
         let base = Status { shown: (true, true), tileset: "013: Town".into(), ..Default::default() };
         let placing = Status { tool: Tool::Place, brush: Brush::Tiles(3, 5), can_undo: true, ..base.clone() };
+        let reference = base.clone();
         let group = Status { tool: Tool::Select, selected: 3, groups: 1, whole_group: true, can_undo: true, blocked: true, ..base.clone() };
         let two = Status { groups: 0, whole_group: false, selected: 2, snap: true, tool: Tool::Lasso, ..group.clone() };
         for (i, (width, status, hover)) in [
@@ -678,7 +806,9 @@ mod tests {
             (860, two, None),
             (1636, Status { tileset: "010: Snowy forest".into(), other_tileset: true, ..placing.clone() }, None),
             (675, placing.clone(), None),
-            (470, placing, None),
+            (530, placing, None),
+            (1636, Status { tool: Tool::Reference, references: 1, references_shown: true, reference_opacity: Some(50), can_undo: true, ..reference.clone() }, Some(Command::AddReference)),
+            (1000, Status { tool: Tool::Reference, ..reference }, None),
         ]
         .into_iter()
         .enumerate()

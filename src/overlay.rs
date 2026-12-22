@@ -39,6 +39,10 @@ const NOTE_INTERVAL: u32 = 500;
 const OUTLINE: i32 = 2;
 const HOVERED_COLOR: u32 = 0xff2f_86f6;
 const GROUP_COLOR: u32 = 0xffef_8b34;
+const REFERENCE_COLOR: u32 = 0xff8e_4fd0;
+/// Half the size of the squares on a reference image's corners, in screen
+/// pixels.
+pub const HANDLE: i32 = 5;
 /// How strongly the passage view tints, from 0 to 255, a blocked cell and
 /// the frame around it.
 const BLOCKED_TINT: u8 = 110;
@@ -158,6 +162,16 @@ pub struct Item {
     pub image: Arc<FogImage>,
 }
 
+/// A picture stretched to a size in map pixels, drawn over every item.
+pub struct Placed {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub opacity: u8,
+    pub image: Arc<FogImage>,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum OutlineKind {
     Selected,
@@ -165,6 +179,8 @@ pub enum OutlineKind {
     Hovered,
     /// Around the sprites of a group.
     Group,
+    /// Around the reference image that the mouse can move and resize.
+    Reference,
 }
 
 /// A rectangle in map pixels, outlined over every item.
@@ -180,6 +196,9 @@ pub struct Outline {
 struct Paint {
     map_size: (i32, i32),
     items: Vec<Item>,
+    references: Vec<Placed>,
+    /// Where the reference image's corners are, to draw a square on each.
+    handles: Vec<(i32, i32)>,
     outlines: Vec<Outline>,
     /// A closed line through these map pixels, the lasso being drawn.
     lasso: Vec<(i32, i32)>,
@@ -304,9 +323,13 @@ unsafe fn prepare(view: *mut u8) -> Option<Paint> {
         let tagged = state.map_id > 0 && crate::mapper::uses_mapper(&state.note);
         crate::mapper::set_tagged(tagged);
         let passage = tagged && SHOW_PASSAGE.load(Relaxed);
-        if !(lower || upper || passage) {
+        let size = (state.map_size.0 * 32, state.map_size.1 * 32);
+        let references = if tagged { crate::mapper::references(state.map_id, size) } else { None };
+        if !(lower || upper || passage || references.is_some()) {
             return None;
         }
+        let (references, corners) = references.unwrap_or_default();
+        let handles = corners.map_or(Vec::new(), |c| c.to_vec());
         let mut items: Vec<Item> = state
             .layers
             .iter()
@@ -314,7 +337,7 @@ unsafe fn prepare(view: *mut u8) -> Option<Paint> {
             .filter(|l| l.fog.opacity > 0)
             .map(|l| Item { x: 0, y: 0, opacity: l.fog.opacity.min(255) as u8, blend: l.fog.blend, depth: l.fog.depth, image: l.image.clone() })
             .collect();
-        let (sprites, outlines, lasso) = crate::mapper::items(state.map_id, &state.tileset, &state.flags, [lower, upper]);
+        let (sprites, mut outlines, lasso) = crate::mapper::items(state.map_id, &state.tileset, &state.flags, [lower, upper]);
         items.extend(sprites);
         if read && tagged {
             crate::mapper::read_tilesets();
@@ -325,8 +348,11 @@ unsafe fn prepare(view: *mut u8) -> Option<Paint> {
         // After items, which finds the brush under the mouse.
         let (width, height) = (state.map_size.0.max(0) as usize, state.map_size.1.max(0) as usize);
         let passage = passage.then(|| (width, crate::mapper::blocked(state.map_id, width, height)));
-        let shows = !items.is_empty() || !outlines.is_empty() || !lasso.is_empty() || passage.is_some();
-        shows.then_some(Paint { map_size: state.map_size, items, outlines, lasso, passage })
+        if let Some([(x, y), _, (right, bottom), _]) = corners {
+            outlines.push(Outline { x, y, width: right - x, height: bottom - y, kind: OutlineKind::Reference });
+        }
+        let shows = !items.is_empty() || !references.is_empty() || !outlines.is_empty() || !lasso.is_empty() || passage.is_some();
+        shows.then_some(Paint { map_size: state.map_size, items, references, handles, outlines, lasso, passage })
     })
 }
 
@@ -420,6 +446,28 @@ impl Paint {
                 blend(dst, src, item.opacity, item.blend);
             }
         }
+        for r in &self.references {
+            let (x0, y0) = (left.max(r.x.div_euclid(scale)), top.max(r.y.div_euclid(scale)));
+            let (x1, y1) = (right.min((r.x + r.width).div_euclid(scale)), bottom.min((r.y + r.height).div_euclid(scale)));
+            if x0 >= x1 || y0 >= y1 {
+                continue;
+            }
+            // How many of the picture's pixels go in one of the screen's.
+            // From two on, a smaller copy of the picture is close enough.
+            let full = r.image.at_zoom(0);
+            let step = (full.width as f32 * scale as f32 / r.width as f32, full.height as f32 * scale as f32 / r.height as f32);
+            let level = (step.0.max(1.0).log2() as usize).min(3);
+            let picture = r.image.at_zoom(level);
+            let step = (step.0 / (1 << level) as f32, step.1 / (1 << level) as f32);
+            let offset = (r.x as f32 / scale as f32, r.y as f32 / scale as f32);
+            for map_y in y0..y1 {
+                let v = (map_y as f32 + 0.5 - offset.1) * step.1;
+                for map_x in x0..x1 {
+                    let color = picture.sample((map_x as f32 + 0.5 - offset.0) * step.0, v);
+                    blend(core::slice::from_raw_parts_mut(at(map_x, map_y), 1), &[color], r.opacity, 0);
+                }
+            }
+        }
         let blocked = self.passage.as_ref().is_some_and(|(columns, cells)| {
             let (x, y) = (x.max(0) as usize, y.max(0) as usize);
             x < *columns && cells.get(y * columns + x) == Some(&true)
@@ -449,8 +497,18 @@ impl Paint {
                             OutlineKind::Selected => 0xff00_0000,
                             OutlineKind::Hovered => HOVERED_COLOR,
                             OutlineKind::Group => GROUP_COLOR,
+                            OutlineKind::Reference => REFERENCE_COLOR,
                         };
                     }
+                }
+            }
+        }
+        for &(x, y) in &self.handles {
+            let (x, y) = (x.div_euclid(scale), y.div_euclid(scale));
+            for map_y in top.max(y - HANDLE)..bottom.min(y + HANDLE) {
+                for map_x in left.max(x - HANDLE)..right.min(x + HANDLE) {
+                    let edge = (map_x - x).min(map_y - y) == -HANDLE || (map_x - x).max(map_y - y) == HANDLE - 1;
+                    *at(map_x, map_y) = if edge { REFERENCE_COLOR } else { 0xffff_ffff };
                 }
             }
         }

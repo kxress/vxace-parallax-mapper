@@ -87,6 +87,25 @@ impl Pixels {
         writer.finish().map_err(|e| e.to_string())
     }
 
+    /// The color at (`x`, `y`), between the pixels around it. The middle of
+    /// the first pixel is at 0.5.
+    pub fn sample(&self, x: f32, y: f32) -> u32 {
+        let (x, y) = ((x - 0.5).clamp(0.0, (self.width - 1) as f32), (y - 0.5).clamp(0.0, (self.height - 1) as f32));
+        let (left, top) = (x as usize, y as usize);
+        let (right, bottom) = ((left + 1).min(self.width - 1), (top + 1).min(self.height - 1));
+        let (fx, fy) = (((x - left as f32) * 256.0) as u32, ((y - top as f32) * 256.0) as u32);
+        let at = |x: usize, y: usize| self.data[y * self.width + x];
+        let (a, b, c, d) = (at(left, top), at(right, top), at(left, bottom), at(right, bottom));
+        // Two channels at a time, each with 16 bits to grow in.
+        let mix = |shift: u32| {
+            let part = |p: u32| p >> shift & 0xff_00ff;
+            let upper = (part(a) * (256 - fx) + part(b) * fx) >> 8 & 0xff_00ff;
+            let lower = (part(c) * (256 - fx) + part(d) * fx) >> 8 & 0xff_00ff;
+            (upper * (256 - fy) + lower * fy) >> 8 & 0xff_00ff
+        };
+        mix(0) | mix(8) << 8
+    }
+
     /// Draws the `width` by `height` pixels of `src` at (`src_x`, `src_y`)
     /// over this image at (`x`, `y`), clipped to both images.
     #[allow(clippy::too_many_arguments)]
@@ -126,7 +145,8 @@ pub fn over(dst: u32, src: u32) -> u32 {
     out
 }
 
-fn shrink(src: &Pixels, factor: usize) -> Pixels {
+/// The image `factor` times smaller, averaging each square of pixels.
+pub fn shrink(src: &Pixels, factor: usize) -> Pixels {
     let width = src.width.div_ceil(factor);
     let height = src.height.div_ceil(factor);
     let mut data = Vec::with_capacity(width * height);

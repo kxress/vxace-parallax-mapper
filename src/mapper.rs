@@ -27,11 +27,14 @@
 // - a group's sprites are selected and moved together
 // - a right click opens a menu for the selection, but with Place it copies a
 //   map tile to the palette, as in the editor
+// - Reference: moves and resizes the reference images, see references.rs.
+//   They show over the map with every tool, for the user to trace.
 // The keys are in `handle_key`.
 
 use crate::fog_image::Pixels;
-use crate::overlay::{self, Item, Outline, OutlineKind};
+use crate::overlay::{self, Item, Outline, OutlineKind, Placed};
 use crate::palette;
+use crate::references::{self, Hold, Reference, References};
 use crate::regions::{self, Cell, Marks};
 use crate::passage::{self, Table};
 use crate::sprites::{self, draw_order, MapSprites, Sprite};
@@ -40,7 +43,7 @@ use crate::tileset::{Info, Tile, Tilesets, TILE};
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
 pub struct Layer {
@@ -69,7 +72,9 @@ const KEY_G: usize = 0x47;
 const KEY_L: usize = 0x4c;
 const KEY_M: usize = 0x4d;
 const KEY_P: usize = 0x50;
+const KEY_R: usize = 0x52;
 const KEY_S: usize = 0x53;
+const KEY_V: usize = 0x56;
 const KEY_Y: usize = 0x59;
 const KEY_Z: usize = 0x5a;
 /// The lasso gets a point each time the mouse moves this many map pixels.
@@ -97,9 +102,10 @@ pub enum Tool {
     Place,
     Select,
     Lasso,
+    Reference,
 }
 
-const TOOLS: [Tool; 4] = [Tool::Paint, Tool::Place, Tool::Select, Tool::Lasso];
+const TOOLS: [Tool; 5] = [Tool::Paint, Tool::Place, Tool::Select, Tool::Lasso, Tool::Reference];
 
 /// The tool, as its place in TOOLS.
 static TOOL: AtomicUsize = AtomicUsize::new(0);
@@ -143,6 +149,15 @@ enum Drag {
     /// with `lasso` a closed line through all the points. The sprites inside
     /// it are selected, and those in `kept`.
     Area { points: Vec<(i32, i32)>, lasso: bool, kept: Vec<usize>, units: Vec<Unit> },
+    /// The mouse moves the selected reference image, or a corner of it.
+    Reference {
+        hold: Hold,
+        /// The mouse's offset from the image's top left corner.
+        grab: (i32, i32),
+        /// The corner across from the one the mouse has.
+        opposite: (i32, i32),
+        moved: bool,
+    },
 }
 
 /// What a selection drag selects as one: a sprite, or a group's sprites,
@@ -183,6 +198,12 @@ struct Mapper {
     hovered: Option<usize>,
     /// The brush under the mouse, as the last paint drew it.
     ghost: Option<Sprite>,
+    /// The reference images of the maps opened so far.
+    references: HashMap<i32, References>,
+    /// What a click on the reference images would take hold of.
+    hold: Option<Hold>,
+    /// The current map's width and height in map pixels.
+    map_size: (i32, i32),
     /// The layers the last paint showed, below and above the player.
     shown: [bool; 2],
     /// The arrows moved the selected sprite since the last other change, so
@@ -249,6 +270,11 @@ pub struct Status {
     /// is another than the map's.
     pub tileset: String,
     pub other_tileset: bool,
+    /// How many reference images the map has, whether they show, and the
+    /// opacity in percent of the selected one.
+    pub references: usize,
+    pub references_shown: bool,
+    pub reference_opacity: Option<u8>,
 }
 
 impl Status {
@@ -292,9 +318,10 @@ pub fn set_tool(tool: Tool) {
         return;
     }
     with(|m| {
-        if tool == Tool::Paint {
+        if tool == Tool::Paint || tool == Tool::Reference {
             m.selected.clear();
         }
+        m.hold = None;
         m.drag = None;
         m.hovered = None;
         m.nudging = false;
@@ -310,6 +337,9 @@ pub fn set_tool(tool: Tool) {
     if tool != Tool::Paint && overlay::shown() == (false, false) {
         // With both layers hidden, placing would show nothing.
         overlay::show(true, true);
+    }
+    if tool == Tool::Reference {
+        with(|m| m.show_references(true));
     }
     // Paint shows the map's own tileset.
     crate::palette_view::redraw();
@@ -390,7 +420,7 @@ fn snaps(shift: bool) -> bool {
 }
 
 pub fn undo(back: bool) {
-    with(|m| m.undo(back));
+    with(|m| if tool() == Tool::Reference { m.undo_reference(back) } else { m.undo(back) });
 }
 
 pub fn group(join: bool) {
@@ -398,7 +428,132 @@ pub fn group(join: bool) {
 }
 
 pub fn delete() {
-    with(|m| m.delete());
+    with(|m| if tool() == Tool::Reference { m.remove_reference() } else { m.delete() });
+}
+
+pub fn toggle_references() {
+    with(|m| {
+        let shown = m.references().shown;
+        m.show_references(!shown);
+    });
+    crate::strip::update(false);
+}
+
+/// Has the user choose a picture, and adds it to the map as a reference.
+pub unsafe fn add_reference() {
+    let frame = FRAME.load(Relaxed) as HWND;
+    let Some(path) = choose_picture(frame) else { return };
+    // Before the copy, which is not in the game's folder.
+    let graphics = std::fs::canonicalize("Graphics").ok();
+    let from_game = std::fs::canonicalize(&path).is_ok_and(|p| graphics.is_some_and(|g| p.starts_with(g)));
+    let reference = match references::import(&path) {
+        Ok(reference) => reference,
+        Err(error) => {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            message_box(&format!("\"{name}\" could not be added.\n\n{error}"), MB_ICONWARNING);
+            return;
+        }
+    };
+    let seen = seen_area();
+    with(|m| m.add_reference(reference, seen, from_game));
+    set_tool(Tool::Reference);
+    overlay::redraw();
+}
+
+/// The file the user chooses in the usual dialog.
+unsafe fn choose_picture(owner: HWND) -> Option<PathBuf> {
+    let filter: Vec<u16> = "Pictures\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff\0All files\0*.*\0\0".encode_utf16().collect();
+    let title = wide("Add a reference image");
+    let mut file = [0u16; 1024];
+    let mut info: OPENFILENAMEW = core::mem::zeroed();
+    info.size = core::mem::size_of::<OPENFILENAMEW>() as u32;
+    info.owner = owner;
+    info.filter = filter.as_ptr();
+    info.file = file.as_mut_ptr();
+    info.file_size = file.len() as u32;
+    info.title = title.as_ptr();
+    info.flags = OFN_NOCHANGEDIR | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY;
+    // The dialog can change the current folder in spite of the flag. The
+    // editor needs it to be the project's.
+    let folder = std::env::current_dir();
+    let chosen = GetOpenFileNameW(&mut info) != 0;
+    if let Ok(folder) = folder {
+        let _ = std::env::set_current_dir(folder);
+    }
+    chosen.then(|| PathBuf::from(from_wide(&file)))
+}
+
+/// The part of the map that the view shows, in map pixels.
+unsafe fn seen_area() -> Rect {
+    let (hwnd, view) = (VIEW_HWND.load(Relaxed) as HWND, VIEW.load(Relaxed) as *const u8);
+    let map = with(|m| m.map_size);
+    if hwnd.is_null() || view.is_null() {
+        return (0, 0, map.0, map.1);
+    }
+    let Some(tile) = tile_size(view) else { return (0, 0, map.0, map.1) };
+    let mut client = RECT::default();
+    GetClientRect(hwnd, &mut client);
+    let (x, y) = (GetScrollPos(hwnd, SB_HORZ) * T / tile, GetScrollPos(hwnd, SB_VERT) * T / tile);
+    (x, y, (client.right * T / tile).min(map.0 - x).max(T), (client.bottom * T / tile).min(map.1 - y).max(T))
+}
+
+/// Makes the selected reference image as large as the map.
+pub fn fit_reference() {
+    with(|m| {
+        let map = (0, 0, m.map_size.0, m.map_size.1);
+        m.change_reference(|r| r.fit(map));
+    });
+    overlay::redraw();
+}
+
+/// Puts the selected reference image on the map pixel by pixel, from the top
+/// left corner.
+pub fn match_reference() {
+    with(|m| m.change_reference(Reference::match_pixels));
+    overlay::redraw();
+}
+
+/// Sets the opacity of the selected reference image, in percent. `first` is
+/// true when the user starts to change it.
+pub fn set_reference_opacity(percent: u8, first: bool) {
+    with(|m| {
+        let references = m.references();
+        if references.selected.is_none() {
+            return;
+        }
+        if first {
+            references.change();
+        }
+        if let Some(r) = references.current() {
+            r.opacity = percent.clamp(*references::OPACITY.start(), *references::OPACITY.end());
+        }
+        m.repaint_reference();
+    });
+}
+
+/// Writes the reference images of the map after the user let go of one.
+pub fn save_references() {
+    with(|m| m.save_references());
+}
+
+/// The reference images of map `map_id`, `size` map pixels large, and the
+/// corners of the selected one while the tool works on it. None when they do
+/// not show.
+pub fn references(map_id: i32, size: (i32, i32)) -> Option<(Vec<Placed>, Option<[(i32, i32); 4]>)> {
+    with(|m| {
+        m.map_size = size;
+        let editing = mode() && tool() == Tool::Reference;
+        let references = m.references.entry(map_id).or_insert_with(|| references::load(map_id));
+        if !references.shown || references.list.is_empty() {
+            return None;
+        }
+        let place = |r: &Reference| {
+            let (x, y, width, height) = r.rect();
+            Some(Placed { x, y, width, height, opacity: (r.opacity as u32 * 255 / 100) as u8, image: r.image.clone()? })
+        };
+        let corners = references.selected.and_then(|i| references.list.get(i)).filter(|_| editing).map(Reference::corners);
+        Some((references.list.iter().filter_map(place).collect(), corners))
+    })
 }
 
 /// Gives the map view the keyboard.
@@ -461,7 +616,7 @@ fn on_command(id: usize) -> bool {
     }
     match id {
         EDITOR_UNDO => undo(true),
-        EDITOR_DELETE if with(|m| !m.selected.is_empty()) => delete(),
+        EDITOR_DELETE if tool() == Tool::Reference || with(|m| !m.selected.is_empty()) => delete(),
         _ => return false,
     }
     crate::strip::update(false);
@@ -590,6 +745,18 @@ unsafe fn selection_menu(hwnd: HWND, at: POINT) {
     }
 }
 
+/// The menu of a right click with the Reference tool.
+unsafe fn reference_menu(hwnd: HWND, at: POINT) {
+    let one = with(|m| m.references().selected.is_some());
+    match popup_menu(hwnd, at, &[("Add image...", true), ("", false), ("1:1 from the top left corner", one), ("Fit to map", one), ("Remove\tDel", one)], None) {
+        Some(0) => add_reference(),
+        Some(2) => match_reference(),
+        Some(3) => fit_reference(),
+        Some(4) => delete(),
+        _ => {}
+    }
+}
+
 fn select_all() {
     if tool() != Tool::Lasso {
         set_tool(Tool::Select);
@@ -632,7 +799,9 @@ unsafe fn handle_key(msg: &MSG) -> bool {
         KEY_P if !ctrl => set_tool(Tool::Place),
         KEY_S if !ctrl => set_tool(Tool::Select),
         KEY_L if !ctrl => set_tool(Tool::Lasso),
+        KEY_R if !ctrl => set_tool(Tool::Reference),
         KEY_B if !ctrl => overlay::toggle_blocked(),
+        KEY_V if !ctrl => toggle_references(),
         // The rest is the editor's while it paints.
         _ if !mode() => return false,
         VK_DELETE | VK_BACK => delete(),
@@ -646,6 +815,7 @@ unsafe fn handle_key(msg: &MSG) -> bool {
                 set_tool(Tool::Select);
             }
         }
+        VK_LEFT | VK_UP | VK_RIGHT | VK_DOWN if tool() == Tool::Reference => return with(|m| m.nudge_reference(key, shift)),
         VK_LEFT | VK_UP | VK_RIGHT | VK_DOWN => return with(|m| m.nudge(key, shift)),
         _ => return false,
     }
@@ -709,6 +879,18 @@ unsafe fn on_view_message(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) ->
             let cursor = with(|m| Some(m.cursor()))?;
             SetCursor(LoadCursorW(core::ptr::null_mut(), cursor as *const u16));
             Some(1)
+        }
+        WM_RBUTTONDOWN if mode() && tool() == Tool::Reference => {
+            SetFocus(hwnd);
+            let point = to_map(hwnd, view, lparam)?;
+            with(|m| m.select_reference(point));
+            Some(0)
+        }
+        WM_RBUTTONUP if mode() && tool() == Tool::Reference => {
+            let mut at = POINT { x: lparam as i16 as i32, y: (lparam >> 16) as i16 as i32 };
+            ClientToScreen(hwnd, &mut at);
+            reference_menu(hwnd, at);
+            Some(0)
         }
         // The editor copies a tile of the map, which is from the map's tileset.
         WM_RBUTTONDOWN if mode() && !selects && other_tileset() => {
@@ -816,9 +998,171 @@ impl Mapper {
         brush.tiles.iter().flatten().any(|&id| tileset.draws(id))
     }
 
+    /// The current map's reference images, read from their file the first
+    /// time.
+    fn references(&mut self) -> &mut References {
+        let id = self.map_id;
+        self.references.entry(id).or_insert_with(|| references::load(id))
+    }
+
+    fn save_references(&mut self) {
+        let id = self.map_id;
+        if id > 0 {
+            references::save(id, self.references());
+        }
+    }
+
+    fn show_references(&mut self, shown: bool) {
+        if self.map_id <= 0 || self.references().shown == shown {
+            return;
+        }
+        self.references().shown = shown;
+        self.save_references();
+        overlay::redraw();
+    }
+
+    /// Repaints where the selected reference image is, with its handles.
+    fn repaint_reference(&mut self) {
+        let margin = reach();
+        if let Some((x, y, w, h)) = self.references().current().map(|r| r.rect()) {
+            unsafe { invalidate(Some((x - margin, y - margin, w + 2 * margin, h + 2 * margin))) };
+        }
+    }
+
+    /// Changes the selected reference image as one step of undo.
+    fn change_reference(&mut self, change: impl FnOnce(&mut Reference)) {
+        if self.references().selected.is_none() {
+            return;
+        }
+        self.nudging = false;
+        self.repaint_reference();
+        let references = self.references();
+        references.change();
+        if let Some(r) = references.current() {
+            change(r);
+        }
+        self.repaint_reference();
+        self.save_references();
+    }
+
+    /// Adds `reference` to the map, of which the user sees the area `seen`.
+    /// See Reference::place.
+    fn add_reference(&mut self, mut reference: Reference, seen: Rect, from_game: bool) {
+        if self.map_id <= 0 {
+            return;
+        }
+        reference.place(self.map_size, seen, from_game);
+        crate::log!("map {}: reference image {}", self.map_id, reference.file);
+        let references = self.references();
+        references.change();
+        references.list.push(reference);
+        references.selected = Some(references.list.len() - 1);
+        references.shown = true;
+        self.save_references();
+    }
+
+    fn remove_reference(&mut self) {
+        self.drag = None;
+        self.nudging = false;
+        let references = self.references();
+        let Some(index) = references.selected.filter(|&i| i < references.list.len()) else {
+            unsafe { MessageBeep(MB_ICONWARNING) };
+            return;
+        };
+        references.change();
+        references.list.remove(index);
+        references.selected = references.list.len().checked_sub(1);
+        self.save_references();
+        overlay::redraw();
+    }
+
+    fn undo_reference(&mut self, back: bool) {
+        self.drag = None;
+        self.nudging = false;
+        if self.references().undo(back) {
+            self.save_references();
+            overlay::redraw();
+        } else {
+            unsafe { MessageBeep(MB_ICONWARNING) };
+        }
+    }
+
+    /// Moves the selected reference image by arrow `key`, a tile when `tile`
+    /// is true.
+    fn nudge_reference(&mut self, key: usize, tile: bool) -> bool {
+        if self.references().selected.is_none() {
+            return false;
+        }
+        let (dx, dy) = arrow(key, tile);
+        self.repaint_reference();
+        let nudging = std::mem::replace(&mut self.nudging, true);
+        let references = self.references();
+        if !nudging {
+            references.change();
+        }
+        if let Some(r) = references.current() {
+            (r.x, r.y) = (r.x + dx, r.y + dy);
+        }
+        self.repaint_reference();
+        self.save_references();
+        true
+    }
+
+    /// Selects the reference image at `point`. Returns what the mouse has of
+    /// it.
+    fn select_reference(&mut self, point: (i32, i32)) -> Option<Hold> {
+        let hit = self.references().hit(point, reach());
+        self.repaint_reference();
+        self.references().selected = hit.map(|h| h.0);
+        self.repaint_reference();
+        hit.map(|h| h.1)
+    }
+
+    fn press_reference(&mut self, point: (i32, i32)) -> bool {
+        self.nudging = false;
+        let Some(hold) = self.select_reference(point) else { return false };
+        let references = self.references();
+        references.change();
+        let Some(r) = references.current() else { return false };
+        let grab = (point.0 - r.x, point.1 - r.y);
+        let opposite = match hold {
+            Hold::Corner(corner) => r.corners()[(corner + 2) % 4],
+            Hold::Inside => (0, 0),
+        };
+        self.drag = Some(Drag::Reference { hold, grab, opposite, moved: false });
+        true
+    }
+
+    /// Moves what the mouse has of the reference image to `point`.
+    fn drag_reference(&mut self, point: (i32, i32), snap: bool) {
+        let Some(Drag::Reference { hold, grab, opposite, .. }) = self.drag else { return };
+        self.repaint_reference();
+        let on_grid = |(x, y): (i32, i32)| if snap { (round_to_tile(x), round_to_tile(y)) } else { (x, y) };
+        let Some(r) = self.references().current() else { return };
+        let before = r.rect();
+        match hold {
+            Hold::Inside => (r.x, r.y) = on_grid((point.0 - grab.0, point.1 - grab.1)),
+            Hold::Corner(corner) => r.resize(corner, opposite, on_grid(point)),
+        }
+        let changed = r.rect() != before;
+        if let Some(Drag::Reference { moved, .. }) = &mut self.drag {
+            *moved |= changed;
+        }
+        self.repaint_reference();
+    }
+
     fn status(&self) -> Status {
         let (tileset, other_tileset) = (self.tileset_label.clone(), self.active_tileset() != 0);
         let mut status = Status { selected: self.selected.len(), tileset, other_tileset, ..Default::default() };
+        if let Some(references) = self.references.get(&self.map_id) {
+            status.references = references.list.len();
+            status.references_shown = references.shown && !references.list.is_empty();
+            status.reference_opacity = references.selected.and_then(|i| references.list.get(i)).map(|r| r.opacity);
+            if tool() == Tool::Reference {
+                (status.can_undo, status.can_redo) = (references.can_undo(), references.can_redo());
+                return status;
+            }
+        }
         let Some(map) = self.maps.get(&self.map_id) else { return status };
         let mut groups: Vec<u32> = self.selected.iter().filter_map(|&i| map.sprites.get(i)).map(|s| s.group).collect();
         groups.sort_unstable();
@@ -901,6 +1245,7 @@ impl Mapper {
     /// Finds again what a click where the mouse is would select or drag.
     fn refresh_hovered(&mut self) {
         let point = self.hover.filter(|_| mode() && self.drag.is_none());
+        self.hold = point.filter(|_| tool() == Tool::Reference).and_then(|p| self.references().hit(p, reach())).map(|h| h.1);
         let hit = point.and_then(|point| match tool() {
             Tool::Select => self.pick(point),
             _ if unsafe { key_down(VK_CONTROL) } => self.pick(point),
@@ -919,6 +1264,8 @@ impl Mapper {
         match &self.drag {
             Some(Drag::Area { .. }) => IDC_CROSS,
             Some(Drag::Move { .. }) => IDC_SIZEALL,
+            Some(Drag::Reference { hold, .. }) => hold_cursor(*hold),
+            None if self.hold.is_some() => self.hold.map_or(IDC_ARROW, hold_cursor),
             None if self.hovered.is_some() => IDC_SIZEALL,
             None if tool() == Tool::Lasso => IDC_CROSS,
             None => IDC_ARROW,
@@ -1045,6 +1392,10 @@ impl Mapper {
                 self.move_to(&places);
                 return true;
             }
+            Some(Drag::Reference { .. }) => {
+                self.drag_reference(point, snap);
+                return true;
+            }
             Some(Drag::Area { points, lasso, kept, units }) => {
                 let (first, last) = (points[0], points[points.len() - 1]);
                 if *lasso {
@@ -1090,6 +1441,13 @@ impl Mapper {
     fn release(&mut self, done: bool) -> bool {
         match self.drag.take() {
             None => return false,
+            Some(Drag::Reference { moved, .. }) => {
+                if moved {
+                    self.save_references();
+                } else {
+                    self.references().no_change();
+                }
+            }
             Some(Drag::Move { anchor, moved: false, deselect: true, .. }) if done => {
                 let unit = self.maps.get(&self.map_id).map(|m| unit_of(&m.sprites, anchor)).unwrap_or_default();
                 let selection = self.selected.iter().copied().filter(|i| !unit.contains(i)).collect();
@@ -1121,6 +1479,9 @@ impl Mapper {
         if let Some(error) = self.map().error.clone() {
             self.notice = Some(format!("The parallax sprites of this map could not be read, so it cannot change.\n\n{}: {error}", sprites::file(self.map_id)));
             return false;
+        }
+        if tool() == Tool::Reference {
+            return self.press_reference(point);
         }
         let selects = matches!(tool(), Tool::Select | Tool::Lasso) || keys.ctrl || keys.alt;
         let lasso = keys.alt || (tool() == Tool::Lasso && !keys.ctrl);
@@ -1299,13 +1660,7 @@ impl Mapper {
         if self.selected.is_empty() {
             return false;
         }
-        let step = if tile { T } else { 1 };
-        let (dx, dy) = match key {
-            VK_LEFT => (-step, 0),
-            VK_RIGHT => (step, 0),
-            VK_UP => (0, -step),
-            _ => (0, step),
-        };
+        let (dx, dy) = arrow(key, tile);
         let nudging = std::mem::replace(&mut self.nudging, true);
         let selected = self.selected.clone();
         let map = self.map();
@@ -1315,6 +1670,33 @@ impl Mapper {
         let places: Vec<_> = selected.iter().filter_map(|&i| map.sprites.get(i).map(|s| (i, s.x + dx, s.y + dy))).collect();
         self.move_to(&places);
         true
+    }
+}
+
+/// How far arrow `key` moves things, in map pixels: a pixel, or a tile.
+fn arrow(key: usize, tile: bool) -> (i32, i32) {
+    let step = if tile { T } else { 1 };
+    match key {
+        VK_LEFT => (-step, 0),
+        VK_RIGHT => (step, 0),
+        VK_UP => (0, -step),
+        _ => (0, step),
+    }
+}
+
+/// How near the mouse must be to a corner of a reference image to take it, in
+/// map pixels: the same on screen at every zoom.
+fn reach() -> i32 {
+    let view = VIEW.load(Relaxed) as *const u8;
+    let tile = if view.is_null() { T } else { unsafe { tile_size(view) }.unwrap_or(T) };
+    overlay::HANDLE * T / tile
+}
+
+fn hold_cursor(hold: Hold) -> usize {
+    match hold {
+        Hold::Inside => IDC_SIZEALL,
+        Hold::Corner(0 | 2) => IDC_SIZENWSE,
+        Hold::Corner(_) => IDC_SIZENESW,
     }
 }
 

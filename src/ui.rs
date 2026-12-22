@@ -148,6 +148,17 @@ impl Canvas {
         self.shape((x, y, x + w, y + h), |_| color, 1.0, |px, py| (round_distance(px, py, x + 0.5, y + 0.5, w - 1.0, h - 1.0, r)).abs() - 0.5);
     }
 
+    /// A slider `w` pixels wide with its left at `x`, at `part` of its way.
+    pub fn slider(&mut self, x: i32, middle: i32, w: i32, part: f32, on: bool) {
+        let (x, middle, w) = (x as f32, middle as f32, w as f32);
+        let knob = x + 6.0 + (w - 12.0) * part;
+        let (fill, edge) = if on { (BLUE, INK) } else { (0xc3cfdd, TEXT_OFF) };
+        self.round_rect(x, middle - 2.0, w, 4.0, 2.0, 0xb3c6de, 0xcddbec);
+        self.round_rect(x, middle - 2.0, knob - x, 4.0, 2.0, fill, fill);
+        self.round_rect(knob - 6.0, middle - 7.0, 12.0, 14.0, 4.0, edge, edge);
+        self.round_rect(knob - 5.0, middle - 6.0, 10.0, 12.0, 3.0, 0xffffff, 0xdfe9f6);
+    }
+
     pub fn text_width(&self, text: &str, which: Font) -> i32 {
         let text: Vec<u16> = text.encode_utf16().collect();
         let mut size = POINT::default();
@@ -288,6 +299,10 @@ pub enum Icon {
     Blocked,
     Help,
     More,
+    Picture,
+    AddPicture,
+    Fit,
+    Actual,
 }
 
 /// Draws on a square of 16 by 16 at (`x`, `y`).
@@ -420,6 +435,31 @@ pub fn icon(canvas: &mut Canvas, icon: Icon, x: i32, y: i32, on: bool) {
             p.line(&[(8.9, 7.9), (8.0, 8.8), (8.0, 9.6)], 1.5, 0xffffff);
             p.circle((8.0, 11.8), 1.0, 0xffffff);
         }
+        Icon::Picture | Icon::AddPicture => {
+            let small = icon == Icon::AddPicture;
+            let (x, y, w, h) = if small { (1.2, 4.6, 11.6, 9.4) } else { (1.4, 2.6, 13.2, 10.8) };
+            p.polygon(&[(x, y), (x + w, y), (x + w, y + h), (x, y + h)], 0xf3f8ff, INK);
+            p.circle((x + 3.2, y + 3.0), 1.5, ORANGE);
+            p.polygon(&[(x + 1.2, y + h - 1.2), (x + 5.2, y + 4.4), (x + 7.6, y + h - 3.2), (x + 9.0, y + h - 4.6), (x + w - 1.2, y + h - 1.2)], 0x8cc08f, 0x4d8a54);
+            if small {
+                p.circle((11.6, 4.4), 4.4, 0xffffff);
+                p.circle((11.6, 4.4), 3.7, GREEN);
+                p.line(&[(9.7, 4.4), (13.5, 4.4)], 1.4, 0xffffff);
+                p.line(&[(11.6, 2.5), (11.6, 6.3)], 1.4, 0xffffff);
+            }
+        }
+        Icon::Fit => {
+            p.square(1.8, 1.8, 12.4, 0xf6f9fd, INK);
+            for (x, y, d) in [(4.0, 4.0, 1.0), (12.0, 12.0, -1.0)] {
+                p.line(&[(x + 3.6 * d, y), (x, y), (x, y + 3.6 * d)], 1.4, BLUE);
+                p.line(&[(x, y), (x + 3.4 * d, y + 3.4 * d)], 1.4, BLUE);
+            }
+        }
+        Icon::Actual => {
+            p.square(1.8, 1.8, 12.4, 0xf6f9fd, 0x9aabc0);
+            p.square(1.8, 1.8, 7.6, BLUE_LIGHT, BLUE);
+            p.line(&[(1.8, 9.4), (1.8, 1.8), (9.4, 1.8)], 2.0, INK);
+        }
         Icon::More => p.line(&[(4.5, 6.5), (8.0, 10.0), (11.5, 6.5)], 1.7, INK),
     }
 }
@@ -463,7 +503,7 @@ mod tests {
     #[ignore]
     fn preview_icons() {
         use Icon::*;
-        let all = [Paint, Place, Select, Lasso, Grid, Undo, Redo, Group, Ungroup, Delete, Below, Above, Blocked, Help, More];
+        let all = [Paint, Place, Select, Lasso, Grid, Undo, Redo, Group, Ungroup, Delete, Below, Above, Blocked, Help, More, Picture, AddPicture, Fit, Actual];
         let mut c = Canvas::new(all.len() as i32 * 24 + 8, 60);
         c.gradient(0, 0, c.width, c.height, 0xe3efff, 0xc6dfff);
         for (i, &i2) in all.iter().enumerate() {

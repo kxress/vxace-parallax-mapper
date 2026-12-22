@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 const CLASS_NAME: &str = "VxAceParallaxMapperHelp";
 const TITLE: &str = "How to use the parallax mapper";
 const WIDTH: i32 = 780;
-const HEIGHT: i32 = 519;
+const HEIGHT: i32 = 542;
 const MARGIN: i32 = 22;
 const COLUMN: i32 = (WIDTH - 3 * MARGIN) / 2;
 const ROW: i32 = 23;
@@ -30,6 +30,7 @@ const LEFT: &[Row] = &[
     Row::Tool(Icon::Place, "Place", "[P]", "Puts the palette's tiles anywhere"),
     Row::Tool(Icon::Select, "Select", "[S]", "Click, or drag a rectangle"),
     Row::Tool(Icon::Lasso, "Lasso", "[L]", "Draw a line around objects"),
+    Row::Tool(Icon::Picture, "Reference", "[R]", "An image to trace, only in the editor"),
     Row::Title("Selecting objects"),
     Row::Keys("[Shift+Click]", "Add or remove an object"),
     Row::Keys("[Ctrl+Click]", "Select while you place tiles"),
@@ -53,6 +54,7 @@ const RIGHT: &[Row] = &[
     Row::Title("Showing"),
     Row::Keys("[F2] [F3] [F4]", "Layers below, above, or all"),
     Row::Keys("[B]", "Cells that block the player"),
+    Row::Keys("[V]", "The reference image"),
 ];
 
 const NOTES: &[(Icon, &str)] = &[

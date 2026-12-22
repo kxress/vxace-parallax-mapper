@@ -53,6 +53,10 @@ Painting tiles changes the map's Table directly, without Ruby. A change that Rub
 
 The DLL reads Tables, such as a tileset's flags, by asking Ruby for `table._dump(0).unpack('H*')[0]`, and writes one with `Table._load([hex].pack('H*'))`. A dump is five 32-bit integers (number of dimensions, x, y and z sizes, element count), then the elements as 16-bit integers, all little endian. Element (x, y, z) is at (z * ysize + y) * xsize + x.
 
+## Compress Game Data
+
+It makes a cabinet with everything in the project folder except `Game.rvproj2`, hidden files and folders whose names start with a dot. Hidden folders go in. With encryption, `Data` and `Graphics` go into `Game.rgss3a`.
+
 ## Runtime copy
 
 Saving a project also copies the editor's `RGSS301.dll` into the project's `System` folder. The exe calls `SHFileOperationW` with `FO_COPY` and flags 0x14, from `<editor folder>\RGSS301.dll` to the relative path `System/RGSS301.dll`. With this DLL installed, the call copies the proxy, and the game then crashes loading `RGSS301_orig.dll`, which the `System` folder lacks. The DLL points the exe's import slots for `SHFileOperationW` and `CopyFileW` at its own functions, which copy `RGSS301_orig.dll` in place of the proxy. The Steam exe is wrapped by SteamStub, so its code is encrypted on disk, but its import table is plain.

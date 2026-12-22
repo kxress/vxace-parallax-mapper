@@ -42,7 +42,7 @@ The first row has the tools and commands. The second row says what the mouse and
 2. Click the map. The tiles go where the mouse is, and follow it until you release the button.
 3. Save the project.
 
-What one click places is an object. Four tools share the map view:
+What one click places is an object. Five tools share the map view:
 
 | Tool | Key | A click on the map |
 |------|-----|--------------------|
@@ -50,6 +50,7 @@ What one click places is an object. Four tools share the map view:
 | Place | P | places the tiles selected in the palette |
 | Select | S | selects the object under the mouse; drag to move it, or drag from empty ground to select with a rectangle |
 | Lasso | L | drag to draw a line around the objects to select |
+| Reference | R | moves and resizes [reference images](#trace-an-image) |
 
 Choosing one of the editor's own modes or drawing tools goes back to Paint map. Selecting tiles in the palette goes from Select or Lasso to Place.
 
@@ -67,6 +68,7 @@ Choosing one of the editor's own modes or drawing tools goes back to Paint map. 
 | G | turns Snap on or off |
 | Shift while placing or dragging | puts the tiles on the grid, or off it when Snap is on |
 | B | shows or hides the blocked cells |
+| V | shows or hides the reference images |
 
 A blue outline shows what a click would select, and an orange frame goes around a group.
 
@@ -93,6 +95,18 @@ depth: 100
 ```
 
 Saving a map whose objects changed replaces these blocks and images. It also replaces them after a change to the tileset's image names, or to the star or passage of a tile the objects use. An edit to a tileset's image file doesn't count. To draw the layers again after one, move an object and move it back, then save. A layer with no tiles gets neither image nor block, and its old image is deleted. Edit the objects in the editor, not the images or the blocks.
+
+## Trace an image
+
+A reference image shows over the map with every tool. Only the editor shows it. It is never in the map, the parallax or the packed game.
+
+1. Choose **Reference** and click **Add image...**. It takes PNG, JPEG, BMP, GIF and TIFF.
+2. Drag the image to move it, or a corner to resize it. **Fit to map** makes it as large as the map.
+3. Set its **Opacity**.
+
+An image as large as the map, or one from the project's `Graphics` folder, goes to the map's top left corner at its own size, so an old parallax lies where the game shows it. **1:1** does that with any image.
+
+A map can have more than one image. Each map remembers its own, in the project's `.references` folder, which holds copies. The dot keeps the folder out of what **Compress Game Data** packs.
 
 ## Passage in game
 

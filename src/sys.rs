@@ -223,6 +223,11 @@ pub const GW_CHILD: u32 = 5;
 pub const IDC_ARROW: usize = 32512;
 pub const IDC_CROSS: usize = 32515;
 pub const IDC_SIZEALL: usize = 32646;
+pub const IDC_SIZENWSE: usize = 32642;
+pub const IDC_SIZENESW: usize = 32643;
+pub const OFN_HIDEREADONLY: u32 = 0x4;
+pub const OFN_NOCHANGEDIR: u32 = 0x8;
+pub const OFN_FILEMUSTEXIST: u32 = 0x1000;
 pub const TME_LEAVE: u32 = 2;
 pub const TTS_ALWAYSTIP: u32 = 0x1;
 pub const TTS_NOPREFIX: u32 = 0x2;
@@ -332,6 +337,38 @@ extern "system" {
 #[link(name = "advapi32")]
 extern "system" {
     pub fn RegGetValueW(key: usize, subkey: *const u16, value: *const u16, flags: u32, kind: *mut u32, data: *mut c_void, size: *mut u32) -> i32;
+}
+
+#[repr(C)]
+pub struct OPENFILENAMEW {
+    pub size: u32,
+    pub owner: HWND,
+    pub instance: HMODULE,
+    pub filter: *const u16,
+    pub custom_filter: *mut u16,
+    pub custom_filter_size: u32,
+    pub filter_index: u32,
+    pub file: *mut u16,
+    pub file_size: u32,
+    pub file_title: *mut u16,
+    pub file_title_size: u32,
+    pub initial_dir: *const u16,
+    pub title: *const u16,
+    pub flags: u32,
+    pub file_offset: u16,
+    pub file_extension: u16,
+    pub default_extension: *const u16,
+    pub custom_data: isize,
+    pub hook: *const c_void,
+    pub template: *const u16,
+    pub reserved: *const c_void,
+    pub reserved_size: u32,
+    pub flags_ex: u32,
+}
+
+#[link(name = "comdlg32")]
+extern "system" {
+    pub fn GetOpenFileNameW(info: *mut OPENFILENAMEW) -> BOOL;
 }
 
 #[link(name = "comctl32")]
