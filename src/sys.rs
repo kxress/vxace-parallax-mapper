@@ -192,6 +192,8 @@ pub const MB_ICONINFORMATION: u32 = 0x40;
 pub const MB_DEFBUTTON2: u32 = 0x100;
 pub const IDOK: i32 = 1;
 pub const WM_ERASEBKGND: u32 = 0x0014;
+pub const WM_HSCROLL: u32 = 0x0114;
+pub const WM_VSCROLL: u32 = 0x0115;
 pub const WM_MOUSEMOVE: u32 = 0x0200;
 pub const WM_LBUTTONDOWN: u32 = 0x0201;
 pub const WM_LBUTTONUP: u32 = 0x0202;
@@ -203,6 +205,8 @@ pub const GWL_WNDPROC: i32 = -4;
 pub const GWL_STYLE: i32 = -16;
 pub const SB_HORZ: i32 = 0;
 pub const SB_VERT: i32 = 1;
+/// To the top, or to the left.
+pub const SB_TOP: usize = 6;
 pub const MB_ICONWARNING: u32 = 0x30;
 pub const MB_ICONERROR: u32 = 0x10;
 pub const HKEY_LOCAL_MACHINE: usize = 0x8000_0002;

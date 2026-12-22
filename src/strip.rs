@@ -46,7 +46,7 @@ pub enum Command {
     ShowReferences,
     AddReference,
     MatchReference,
-    FitReference,
+    StretchReference,
     /// The slider for a reference image's opacity.
     Opacity,
 }
@@ -112,8 +112,8 @@ const TILESET: i32 = 1000;
 /// for HOVER and PRESSED.
 const REFERENCE_ITEMS: [Item; 3] = [
     item(Command::AddReference, Icon::AddPicture, "Add image...", 2, "Add a reference image\nPNG, JPEG, BMP, GIF or TIFF. The project keeps a copy, which does not go into the game."),
-    item(Command::MatchReference, Icon::Actual, "1:1", 1, "Original size, from the map's top left corner\nFor a parallax or a picture as large as the map."),
-    item(Command::FitReference, Icon::Fit, "Fit to map", 1, "Fit to map\nMakes the image as large as the map."),
+    item(Command::MatchReference, Icon::Actual, "1:1", 1, "Original size, from the map's top left corner\nThe size and place of a new image."),
+    item(Command::StretchReference, Icon::Stretch, "Stretch to map", 1, "Make the image exactly as large as the map\nThe shape changes if it doesn't match the map's."),
 ];
 const EXTRA: i32 = 2000;
 const OPACITY: i32 = 3000;
@@ -245,7 +245,7 @@ fn enabled(command: Command, s: &Status) -> bool {
         Command::Ungroup => s.groups > 0,
         Command::Delete => s.selected > 0 || (s.tool == Tool::Reference && s.reference_opacity.is_some()),
         Command::ShowReferences => s.references > 0,
-        Command::MatchReference | Command::FitReference | Command::Opacity => s.reference_opacity.is_some(),
+        Command::MatchReference | Command::StretchReference | Command::Opacity => s.reference_opacity.is_some(),
         Command::Snap => s.tool != Tool::Paint,
         _ => true,
     }
@@ -681,7 +681,7 @@ unsafe fn run(hwnd: HWND, command: Command, x: i32) {
         Command::ShowReferences => mapper::toggle_references(),
         Command::AddReference => mapper::add_reference(),
         Command::MatchReference => mapper::match_reference(),
-        Command::FitReference => mapper::fit_reference(),
+        Command::StretchReference => mapper::stretch_reference(),
         Command::Opacity => {}
         Command::Help => crate::help::show(GetAncestor(hwnd, GA_ROOT)),
         Command::More => {

@@ -443,9 +443,6 @@ pub fn toggle_references() {
 pub unsafe fn add_reference() {
     let frame = FRAME.load(Relaxed) as HWND;
     let Some(path) = choose_picture(frame) else { return };
-    // Before the copy, which is not in the game's folder.
-    let graphics = std::fs::canonicalize("Graphics").ok();
-    let from_game = std::fs::canonicalize(&path).is_ok_and(|p| graphics.is_some_and(|g| p.starts_with(g)));
     let reference = match references::import(&path) {
         Ok(reference) => reference,
         Err(error) => {
@@ -454,9 +451,10 @@ pub unsafe fn add_reference() {
             return;
         }
     };
-    let seen = seen_area();
-    with(|m| m.add_reference(reference, seen, from_game));
+    let (_, _, width, height) = reference.rect();
+    with(|m| m.add_reference(reference));
     set_tool(Tool::Reference);
+    show_top_left(width, height);
     overlay::redraw();
 }
 
@@ -483,25 +481,25 @@ unsafe fn choose_picture(owner: HWND) -> Option<PathBuf> {
     chosen.then(|| PathBuf::from(from_wide(&file)))
 }
 
-/// The part of the map that the view shows, in map pixels.
-unsafe fn seen_area() -> Rect {
+/// Scrolls the map view to the map's top left corner when an image of `width`
+/// by `height` map pixels there is out of sight.
+unsafe fn show_top_left(width: i32, height: i32) {
     let (hwnd, view) = (VIEW_HWND.load(Relaxed) as HWND, VIEW.load(Relaxed) as *const u8);
-    let map = with(|m| m.map_size);
     if hwnd.is_null() || view.is_null() {
-        return (0, 0, map.0, map.1);
+        return;
     }
-    let Some(tile) = tile_size(view) else { return (0, 0, map.0, map.1) };
-    let mut client = RECT::default();
-    GetClientRect(hwnd, &mut client);
-    let (x, y) = (GetScrollPos(hwnd, SB_HORZ) * T / tile, GetScrollPos(hwnd, SB_VERT) * T / tile);
-    (x, y, (client.right * T / tile).min(map.0 - x).max(T), (client.bottom * T / tile).min(map.1 - y).max(T))
+    let Some(tile) = tile_size(view) else { return };
+    if GetScrollPos(hwnd, SB_HORZ) >= width * tile / T || GetScrollPos(hwnd, SB_VERT) >= height * tile / T {
+        SendMessageW(hwnd, WM_HSCROLL, SB_TOP, 0);
+        SendMessageW(hwnd, WM_VSCROLL, SB_TOP, 0);
+    }
 }
 
-/// Makes the selected reference image as large as the map.
-pub fn fit_reference() {
+/// Covers the map with the selected reference image.
+pub fn stretch_reference() {
     with(|m| {
-        let map = (0, 0, m.map_size.0, m.map_size.1);
-        m.change_reference(|r| r.fit(map));
+        let map = m.map_size;
+        m.change_reference(|r| r.stretch(map));
     });
     overlay::redraw();
 }
@@ -748,10 +746,10 @@ unsafe fn selection_menu(hwnd: HWND, at: POINT) {
 /// The menu of a right click with the Reference tool.
 unsafe fn reference_menu(hwnd: HWND, at: POINT) {
     let one = with(|m| m.references().selected.is_some());
-    match popup_menu(hwnd, at, &[("Add image...", true), ("", false), ("1:1 from the top left corner", one), ("Fit to map", one), ("Remove\tDel", one)], None) {
+    match popup_menu(hwnd, at, &[("Add image...", true), ("", false), ("1:1 from the top left corner", one), ("Stretch to map", one), ("Remove\tDel", one)], None) {
         Some(0) => add_reference(),
         Some(2) => match_reference(),
-        Some(3) => fit_reference(),
+        Some(3) => stretch_reference(),
         Some(4) => delete(),
         _ => {}
     }
@@ -1045,13 +1043,10 @@ impl Mapper {
         self.save_references();
     }
 
-    /// Adds `reference` to the map, of which the user sees the area `seen`.
-    /// See Reference::place.
-    fn add_reference(&mut self, mut reference: Reference, seen: Rect, from_game: bool) {
+    fn add_reference(&mut self, reference: Reference) {
         if self.map_id <= 0 {
             return;
         }
-        reference.place(self.map_size, seen, from_game);
         crate::log!("map {}: reference image {}", self.map_id, reference.file);
         let references = self.references();
         references.change();
