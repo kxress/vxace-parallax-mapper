@@ -40,7 +40,7 @@ How a button looks comes from handlers in MFC message maps, in the exe's `.rdata
 
 A toolbar has a list of its buttons at `+0xb90` (CObList: the head is at `+4`; a node holds next, prev and button). A button has its command at `+0x8`, a 1 at `+0xc` when it is a separator, and its RECT in the toolbar at `+0x34`. The editor uses that RECT to paint a button, to find the button under a click and to highlight it. It works the RECTs out again when the toolbar changes size, and gives them to a tooltip window. To make room for its own buttons, the DLL moves the editor's buttons after Undo, after Region mode and after the last zoom to the right, with their tooltips. The toolbar's icons are bitmap 5002 of `RPGVXAceENU.dll`, 16 pixels wide each; Delete is the seventh icon, Undo the eighth and Map mode the ninth.
 
-The menu bar is a toolbar too, with the same fields. Its object is 0xd60 bytes before the toolbar's in the main window's object, and its buttons have the command 0. An open menu is a top-level window of a class that starts with `Afx:`, with a toolbar inside. It closes on `WM_CLOSE`.
+The menu bar is a toolbar too, with the same fields. Its object is 0xd60 bytes before the toolbar's in the main window's object, and its buttons have the command 0. An open menu is a top-level window of a class that starts with `Afx:`, with a toolbar inside. The main window fits that too, but has a caption. A menu closes on `WM_CLOSE`.
 
 The status bar has four panes: one at the left that the editor never writes in, the map's name and size, and the coordinates and the name of the event in Event mode. `WM_SETTEXT` to the status bar sets the first. The editor clears it when a menu closes.
 
