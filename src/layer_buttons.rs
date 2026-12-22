@@ -19,7 +19,7 @@ const TIPS: [&str; BUTTONS as usize] = [
     "Layers below the player (F2)",
     "Layers above the player (F3)",
     "Place tiles (Shift: grid, Ctrl: move)",
-    "Passage of the placed tiles in game",
+    "Cells the placed tiles block in game",
 ];
 
 // The layout copies the toolbar's, in its client area: the buttons start
@@ -304,6 +304,9 @@ fn toggle(button: i32) {
         crate::log!("buttons: passage {on}");
         overlay::SHOW_PASSAGE.store(on, Relaxed);
         overlay::redraw();
+        if on && !overlay::map_marks_regions() {
+            crate::mapper::explain_no_tag();
+        }
         return;
     }
     let (lower, upper) = overlay::shown();

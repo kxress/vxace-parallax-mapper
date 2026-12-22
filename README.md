@@ -1,6 +1,6 @@
 # VX Ace Parallax Mapper
 
-Parallax mapping inside the RPG Maker VX Ace map editor. You pick tiles in the tileset palette and place them anywhere on the map, to the pixel. Saving the project draws them into images and adds those to the map as Victor Engine fog layers. A short game script makes the placed tiles block the player as painted tiles would.
+Parallax mapping inside the RPG Maker VX Ace map editor. You pick tiles in the tileset palette and place them anywhere on the map, to the pixel. Saving the project draws them into images and adds those to the map as Victor Engine fog layers. In the maps you choose, it also marks the cells the placed tiles block with a region, which makes them block the player.
 
 ## Install
 
@@ -17,7 +17,7 @@ To install by hand instead:
 
 To uninstall, delete the copy and the Start menu shortcut.
 
-The game needs Victor Engine's Basic Module and Fog and Overlay scripts to show the layers. For the placed tiles to block the player, it also needs `parallax_mapper.rb` from the release, as [Passage in game](#passage-in-game) explains.
+The game needs Victor Engine's Basic Module and Fog and Overlay scripts to show the layers. For the placed tiles to block the player, it also needs Neon Black's CP Terrain Tags script, as [Passage in game](#passage-in-game) explains.
 
 When you save a project, the editor copies its `RGSS301.dll` into the project's `System` folder, as it always does. The game can't run with the DLL from the release, so the DLL makes the editor copy `RGSS301_orig.dll` to `System/RGSS301.dll` instead.
 
@@ -68,32 +68,33 @@ depth: 100
 </fog effect>
 ```
 
-Saving a map whose sprites changed replaces these blocks and images. It also replaces them after a change to the tileset's image names, or to the star of a tile the sprites use. A change to a tile's passage doesn't need them replaced, since the game reads passage from the tileset. An edit to a tileset's image file doesn't count. To draw the layers again after one, move a sprite and move it back, then save. A layer with no tiles gets neither image nor block, and its old image is deleted. Edit the sprites in the editor, not the images or the blocks.
+Saving a map whose sprites changed replaces these blocks and images. It also replaces them after a change to the tileset's image names, or to the star or passage of a tile the sprites use. An edit to a tileset's image file doesn't count. To draw the layers again after one, move a sprite and move it back, then save. A layer with no tiles gets neither image nor block, and its old image is deleted. Edit the sprites in the editor, not the images or the blocks.
 
 ## Passage in game
 
-The images only show the tiles. For the tiles to block the player, open the script editor in each project and paste [`parallax_mapper.rb`](game/parallax_mapper.rb) in a new script below ▼ Materials. It needs no settings.
+The images only show the tiles. To make the placed tiles block the player in a map, add this tag to the map's note:
 
-Saving also records which placed tiles cover each cell of map 13, in `Data/Parallax013.rvdata2`. A tile covers the cell its center is in. In game, the script puts those tiles on top of the map's own tiles in each cell. Passage, ladders, bushes, counters, damage floors and terrain tags then follow the tileset's settings for them.
+```
+<integrated parallax>
+```
 
-The game decides a cell's passage by its topmost tile without the star. A cell with a tree trunk blocks as the trunk tile does. A cell with only a tree top, or with no placed tile, is left to the map's own tiles.
+Each time you save the project, the mapper then gives region 19 to the cells the placed tiles block. Region 19 is `BLOCK` in Neon Black's CP Terrain Tags script, which stops the player there. When a cell is free again, the next save gives it back the region it had before. `Data/Parallax013.rvdata2` keeps those regions. Region 19 that you painted by hand stays.
 
-Placed tiles can overlap, so a passable tile that covers less than half of its cell doesn't decide, and the tile or map under it does. The empty corner of a tree leaves the trunk or the wall under it blocked. A tile that covers less than half of its cell still decides when it has a ladder, bush, counter, damage floor or terrain tag setting.
+The mapper never adds the tag, and never changes a region in a map without it. Leave it out of maps whose regions you already painted by hand.
 
-A tile that blocks every direction and lies at most 4 pixels from halfway between two cells blocks both cells. Halfway on both axes, it blocks four cells. Tiles that block only some directions, and all other settings, such as bush, ladder or terrain tag, count only for the cell the tile's center is in. Shift+click places on the grid, which avoids this.
+A placed tile blocks the cell its center is in, by its passage in the tileset:
 
-The star and passage settings come from the tileset chosen in the map's Map Properties. Two tilesets can share an image and have different settings. If placed tiles ignore the star or the X, check that you set them in that tileset.
+- X blocks. A tile that blocks only some directions doesn't, because region 19 blocks them all.
+- Tiles with the star don't count. Where placed tiles overlap, the topmost tile without the star decides, unless it is passable and covers less than half of its cell. So the empty corner of a tree leaves the trunk under it blocked.
+- A blocked tile that lies at most 4 pixels from halfway between two cells blocks both. Halfway on both axes, it blocks four. Shift+click places on the grid, which avoids this.
 
-The fourth toolbar button shows the passage of the placed tiles:
+Placed tiles never open a cell that the map's own tiles block. Their other settings, such as ladder, bush, counter, damage floor and terrain tag, do nothing in game.
 
-| Cell | Shown |
-|------|-------|
-| blocks every direction | red |
-| passable | blue |
-| blocks some directions | a red bar on each blocked side |
-| no placed tile, or only tiles that don't decide | nothing; the map's tiles decide |
+Passage comes from the tileset chosen in the map's Map Properties. Two tilesets can share an image and have different settings. If placed tiles ignore the star or the X, check that you set them in that tileset.
 
-The fourth button also shows the passage of the sprite you are placing, before you click.
+The fourth toolbar button shows in red the cells that the placed tiles block, and those that the tiles you are placing would. In a map without the tag, it shows no cells and gives a message.
+
+A change to the tileset reaches the regions of a map when you open that map and save. If you resize or shift a map in Map Properties, the placed tiles don't move with it.
 
 ## Show other fog layers
 

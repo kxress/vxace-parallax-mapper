@@ -2,26 +2,25 @@
 // Data/ParallaxNNN.rvdata2, which Ruby reads and writes with Marshal like
 // the editor's own data:
 //
-//   {'version' => 5, 'signature' => '5f0c…', 'sprites' => [{'x' => 40,
+//   {'version' => 6, 'signature' => '5f0c…', 'sprites' => [{'x' => 40,
 //     'y' => 8, 'width' => 2, 'height' => 1, 'group' => 0,
-//     'tiles' => [[0, 0, 5], [0, 0, 6]]}], 'cells' => <Table>,
-//     'near' => <Table>, 'sparse' => [5]}
+//     'tiles' => [[0, 0, 5], [0, 0, 6]]}], 'regions' => {[1, 0] => 3}}
 //
 // x and y are the top left corner in map pixels. `group` is 0, or a number
 // the sprite shares with the others of its group. `tiles` holds the map
-// layer 0 to 2 tile IDs of each tile, row by row. `cells` is what the game
-// script reads: the tile IDs in each map cell, see passage::cells. `near`
-// is the same with the tiles about halfway into a cell, for passage only.
-// `sparse` is for the script too: the IDs in `cells` that cover less than
-// half of their cell. The signature tells whether the tileset changed since
-// the save, see `signature`. Version 4 files have no `near`, and version 3
-// files no `sparse` either. Version 2 files have no groups. Version 1 files also had a
+// layer 0 to 2 tile IDs of each tile, row by row. The signature tells
+// whether the tileset changed since the save, see `signature`. `regions`
+// has the map cells that the mapper gave the blocking region, each with the
+// region it had before, see mapper::mark_regions. It is nil until then.
+//
+// Files of versions 3 to 5 have tables for a game script in place of
+// `regions`. Version 2 files have no groups. Version 1 files also had a
 // `layer` for each sprite, which is now read from the tileset's flags.
 
-use crate::passage::Table;
+use crate::passage::is_blocked;
 use crate::tileset::{is_star, placeable, Tile, TILE};
 
-const VERSION: i32 = 5;
+const VERSION: i32 = 6;
 /// How many changes undo keeps per map.
 const UNDO_LIMIT: usize = 200;
 
@@ -66,6 +65,9 @@ pub struct MapSprites {
     pub dirty: bool,
     /// The signature in the map's file, None when there is no file.
     pub signature: Option<String>,
+    /// The cells the sprites block, as [x, y], as of the last save in this
+    /// session, for as long as `signature` holds.
+    pub blocked: Option<Vec<[usize; 2]>>,
     /// Why the map's file could not be read. Changes are refused then, so
     /// that a save cannot replace the file with only the new sprites.
     pub error: Option<String>,
@@ -113,9 +115,9 @@ pub fn file(map_id: i32) -> String {
     format!("Data/Parallax{map_id:03}.rvdata2")
 }
 
-/// What the saved images and cells of `sprites` depend on besides the
+/// What the saved images and regions of `sprites` depend on besides the
 /// sprites: the tileset's images and which of the sprites' tiles have the
-/// star. When it differs from the one in the file, saving draws them again.
+/// star or block. When it differs from the one in the file, saving draws them again.
 /// Empty for no sprites.
 pub fn signature(sprites: &[Sprite], names: &[String], flags: &[u16]) -> String {
     let mut ids: Vec<u16> = sprites.iter().flat_map(|s| s.tiles.iter().flatten().copied()).filter(|&id| placeable(id)).collect();
@@ -136,7 +138,7 @@ pub fn signature(sprites: &[Sprite], names: &[String], flags: &[u16]) -> String 
     add(names.join("|").as_bytes());
     for id in ids {
         add(&id.to_le_bytes());
-        add(&[is_star(flags, id) as u8]);
+        add(&[is_star(flags, id) as u8, is_blocked(flags, id) as u8]);
     }
     format!("{hash:016x}")
 }
@@ -180,9 +182,9 @@ pub fn parse(text: &str) -> Result<MapSprites, String> {
     Ok(MapSprites { sprites, signature: Some(signature.to_string()), ..Default::default() })
 }
 
-/// Ruby code that saves `sprites` as map `map_id`'s file, with `signature`,
-/// `cells`, `near` and `sparse`.
-pub fn save_code(map_id: i32, sprites: &[Sprite], signature: &str, cells: Option<&Table>, near: Option<&Table>, sparse: &[u16]) -> String {
+/// Ruby code that saves `sprites` as map `map_id`'s file, with `signature`.
+/// It keeps the file's regions.
+pub fn save_code(map_id: i32, sprites: &[Sprite], signature: &str) -> String {
     let sprites: Vec<String> = sprites
         .iter()
         .map(|s| {
@@ -190,11 +192,10 @@ pub fn save_code(map_id: i32, sprites: &[Sprite], signature: &str, cells: Option
             format!("{{'x'=>{},'y'=>{},'width'=>{},'height'=>{},'group'=>{},'tiles'=>[{}]}}", s.x, s.y, s.width, s.height, s.group, tiles.join(","))
         })
         .collect();
-    let [cells, near] = [cells, near].map(|t| t.map_or("nil".to_string(), |t| format!("Table._load(['{}'].pack('H*'))", t.to_hex())));
+    let file = file(map_id);
     format!(
-        "save_data({{'version'=>{VERSION},'signature'=>'{signature}','sprites'=>[{}],'cells'=>{cells},'near'=>{near},'sparse'=>{sparse:?}}}, '{}')",
-        sprites.join(","),
-        file(map_id)
+        "save_data({{'version'=>{VERSION},'signature'=>'{signature}','sprites'=>[{}],'regions'=>(File.exist?('{file}') ? load_data('{file}')['regions'] : nil)}}, '{file}')",
+        sprites.join(",")
     )
 }
 
@@ -222,11 +223,9 @@ mod tests {
     #[test]
     fn save_code_writes_the_documented_hash() {
         assert_eq!(
-            save_code(7, &[Sprite { group: 2, ..sprite(40) }], "ab", None, None, &[5, 6]),
-            "save_data({'version'=>5,'signature'=>'ab','sprites'=>[{'x'=>40,'y'=>-3,'width'=>2,'height'=>1,'group'=>2,'tiles'=>[[0,0,5],[1536,0,6]]}],'cells'=>nil,'near'=>nil,'sparse'=>[5, 6]}, 'Data/Parallax007.rvdata2')"
+            save_code(7, &[Sprite { group: 2, ..sprite(40) }], "ab"),
+            "save_data({'version'=>6,'signature'=>'ab','sprites'=>[{'x'=>40,'y'=>-3,'width'=>2,'height'=>1,'group'=>2,'tiles'=>[[0,0,5],[1536,0,6]]}],'regions'=>(File.exist?('Data/Parallax007.rvdata2') ? load_data('Data/Parallax007.rvdata2')['regions'] : nil)}, 'Data/Parallax007.rvdata2')"
         );
-        let cells = Table { xsize: 1, ysize: 1, zsize: 1, data: vec![5] };
-        assert!(save_code(7, &[], "", Some(&cells), None, &[]).contains("'cells'=>Table._load(['"));
     }
 
     #[test]
@@ -238,13 +237,16 @@ mod tests {
     }
 
     #[test]
-    fn signature_changes_with_the_star_of_a_used_tile() {
+    fn signature_changes_with_the_star_or_passage_of_a_used_tile() {
         let names = vec!["Outside_B".to_string()];
         let mut flags = vec![0; 8192];
         let before = signature(&[sprite(0)], &names, &flags);
         flags[7] = 0x10;
         assert_eq!(signature(&[sprite(0)], &names, &flags), before);
         flags[6] = 0x10;
+        assert_ne!(signature(&[sprite(0)], &names, &flags), before);
+        let before = signature(&[sprite(0)], &names, &flags);
+        flags[5] = 0xf;
         assert_ne!(signature(&[sprite(0)], &names, &flags), before);
         assert_eq!(signature(&[], &names, &flags), "");
     }

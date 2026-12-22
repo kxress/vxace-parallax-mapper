@@ -6,8 +6,9 @@
 // Saving the project draws all the tiles below the player to one image in
 // Graphics/Fogs and those above it to another, and adds a fog block for
 // each to the map's note, for Victor Engine's Fog and Overlay script. A
-// layer with no tiles has neither. The save also writes, for the game
-// script, which tiles are in each map cell (passage::cells).
+// layer with no tiles has neither. In a map whose note has the tag
+// <integrated parallax>, the save also gives the cells the sprites block
+// the region that blocks the player in game (see mark_regions).
 //
 // In the mode, on the map view:
 // - a click places the brush with its top left tile centered on the mouse,
@@ -52,6 +53,13 @@ const GHOST_OPACITY: u8 = 160;
 const FOGS: &str = "Graphics/Fogs";
 const CAPTION: &str = "Parallax mapper";
 const T: i32 = TILE as i32;
+/// In a map's note, lets the mapper set and clear BLOCK_REGION in the map.
+/// The user adds it. Maps from before the mapper have regions set by hand,
+/// which must stay as they are.
+const TAG: &str = "<integrated parallax>";
+/// The region that blocks the player in game: BLOCK in Neon Black's CP
+/// Terrain Tags script.
+const BLOCK_REGION: i32 = 19;
 const KEY_G: usize = 0x47;
 const KEY_Y: usize = 0x59;
 const KEY_Z: usize = 0x5a;
@@ -206,16 +214,27 @@ pub fn items(map_id: i32, tileset: &[String], flags: &[u16], shown: [bool; 2]) -
     with(|m| m.items(map_id, tileset, flags, shown))
 }
 
-/// The directions the tiles of map `map_id`'s sprites, and of the brush
-/// under the mouse as the last `items` drew it, block in each cell of the
-/// `width` by `height` map, with the tileset's `flags`. See
-/// passage::passage.
-pub fn passage(map_id: i32, flags: &[u16], width: usize, height: usize) -> Vec<Option<u8>> {
+/// Whether the tiles of map `map_id`'s sprites, and of the brush under the
+/// mouse as the last `items` drew it, block each cell of the `width` by
+/// `height` map, with the tileset's `flags`.
+pub fn blocked(map_id: i32, flags: &[u16], width: usize, height: usize) -> Vec<bool> {
     with(|m| {
         let placed = m.maps.get(&map_id).map_or(&[][..], |s| s.sprites.as_slice());
         let all: Vec<&Sprite> = placed.iter().chain(m.ghost.as_ref()).collect();
-        passage::passage(&passage::cells(&all, flags, width, height, true), flags, |id| m.tileset.is_sparse(id))
+        passage::blocked(&all, flags, width, height, |id| m.tileset.is_sparse(id))
     })
+}
+
+/// True when a map with the note `note` has its blocking regions set by the
+/// mapper.
+pub fn marks_regions(note: &str) -> bool {
+    note.to_ascii_lowercase().contains(TAG)
+}
+
+/// Tells the user why the passage view shows nothing on a map without the
+/// tag.
+pub fn explain_no_tag() {
+    unsafe { message_box("The placed tiles block nothing in this map, because its note does not have <integrated parallax>.\n\nWith the tag, saving gives region 19 to the cells they block. The mapper then changes region 19 in this map, so add the tag only to maps made with it.", MB_ICONWARNING) };
 }
 
 /// Handles a key for the mode while the map view has the focus. True when
@@ -880,28 +899,27 @@ fn load(map_id: i32) -> MapSprites {
 
 /// Saves every map read since the project opened whose sprites changed
 /// since the last save, or whose tileset changed in a way that changes their
-/// images (see sprites::signature).
+/// images or regions (see sprites::signature). Maps with the tag get their
+/// regions checked in any case.
 fn save_all() {
-    let maps: Vec<(i32, Vec<Sprite>, bool, Option<String>)> =
-        with(|m| m.maps.iter().filter(|(_, s)| s.error.is_none()).map(|(&id, s)| (id, s.sprites.clone(), s.dirty, s.signature.clone())).collect());
+    let maps: Vec<(i32, Vec<Sprite>, Option<Saved>, bool)> = with(|m| {
+        let saved = |s: &MapSprites| Some(Saved { signature: s.signature.clone()?, blocked: s.blocked.clone() });
+        m.maps.iter().filter(|(_, s)| s.error.is_none()).map(|(&id, s)| (id, s.sprites.clone(), saved(s), s.dirty)).collect()
+    });
     let mut errors = Vec::new();
-    for (id, list, dirty, stored) in maps {
-        if !dirty && stored.is_none() {
+    for (id, list, saved, dirty) in maps {
+        if !dirty && saved.is_none() {
             // No sprites and no file.
             continue;
         }
-        let started = unsafe { GetTickCount() };
-        match save_map(id, &list, dirty, stored.as_deref()) {
-            Ok(None) => {}
-            Ok(Some(signature)) => {
-                crate::log!("map {id}: saved {} sprites in {} ms", list.len(), unsafe { GetTickCount() }.wrapping_sub(started));
-                with(|m| {
-                    if let Some(s) = m.maps.get_mut(&id) {
-                        s.dirty = false;
-                        s.signature = Some(signature);
-                    }
-                });
-            }
+        match save_map(id, &list, saved.filter(|_| !dirty)) {
+            Ok(saved) => with(|m| {
+                if let Some(s) = m.maps.get_mut(&id) {
+                    s.dirty = false;
+                    s.signature = Some(saved.signature);
+                    s.blocked = saved.blocked;
+                }
+            }),
             Err(error) => {
                 crate::log!("map {id}: could not save the sprites: {error}");
                 errors.push(format!("Map {id}: {error}"));
@@ -913,34 +931,61 @@ fn save_all() {
     }
 }
 
-/// Draws map `id`'s layers to images, puts their fog blocks in the map's
-/// note, and saves the map and the sprites' file, unless the sprites are not
-/// `dirty` and the file's `stored` signature is still right. The new
-/// signature when it saved.
-fn save_map(id: i32, list: &[Sprite], dirty: bool, stored: Option<&str>) -> Result<Option<String>, String> {
-    let ruby = |code: &str| -> Result<String, String> {
-        let answer = crate::ruby::get_string(code).ok_or("Ruby gave no answer")?;
-        match answer.strip_prefix('!') {
-            Some(error) => Err(error.to_string()),
-            None => Ok(answer),
-        }
-    };
-    let info = ruby(&format!(
-        "begin; m = $parallax_mapper_map = ($data_maps[{id}] || load_data(sprintf('Data/Map%03d.rvdata2', {id}))); t = $data_tilesets[m.tileset_id]; [m.width, m.height, t.flags._dump(0).unpack('H*')[0], t.tileset_names.join('|')].join(','); rescue Exception => e; '!' + e.message.to_s; end"
+/// What a save leaves for the next one to compare with.
+struct Saved {
+    signature: String,
+    /// See MapSprites::blocked.
+    blocked: Option<Vec<[usize; 2]>>,
+}
+
+/// Runs `code`, whose value is a string that starts with "!" for an error.
+fn run_ruby(code: &str) -> Result<String, String> {
+    let answer = crate::ruby::get_string(code).ok_or("Ruby gave no answer")?;
+    match answer.strip_prefix('!') {
+        Some(error) => Err(error.to_string()),
+        None => Ok(answer),
+    }
+}
+
+/// Saves map `id`'s sprites, `list`: their images, fog blocks and file when
+/// they or the tileset changed since `saved`, then the regions of the cells
+/// they block when the map has the tag. `saved` is None when the sprites
+/// changed.
+fn save_map(id: i32, list: &[Sprite], saved: Option<Saved>) -> Result<Saved, String> {
+    let info = run_ruby(&format!(
+        "begin; m = $data_maps[{id}] || load_data(sprintf('Data/Map%03d.rvdata2', {id})); t = $data_tilesets[m.tileset_id]; [m.width, m.height, m.note.to_s.downcase.include?('{TAG}') ? 1 : 0, t.flags._dump(0).unpack('H*')[0], t.tileset_names.join('|')].join(','); rescue Exception => e; '!' + e.message.to_s; end"
     ))?;
-    let mut parts = info.splitn(4, ',');
+    let mut parts = info.splitn(5, ',');
     let mut number = || parts.next().and_then(|v| v.parse::<usize>().ok()).filter(|&v| v > 0).ok_or(format!("the map's size is {info:?}"));
     let (width, height) = (number()?, number()?);
+    let tagged = parts.next() == Some("1");
     let flags = parts.next().and_then(Table::from_hex).ok_or("could not read the tileset's flags")?.data;
     let names: Vec<String> = parts.next().unwrap_or_default().split('|').map(String::from).collect();
     let signature = sprites::signature(list, &names, &flags);
-    if !dirty && stored == Some(signature.as_str()) {
-        crate::log!("map {id}: sprites and tileset unchanged");
-        return Ok(None);
+    let saved = saved.filter(|s| s.signature == signature);
+    let mut blocked = saved.as_ref().and_then(|s| s.blocked.clone());
+    if saved.is_none() || (tagged && blocked.is_none()) {
+        let mut tileset = Tileset::default();
+        tileset.flags = flags;
+        tileset.set_names(&names);
+        if saved.is_none() {
+            let started = unsafe { GetTickCount() };
+            save_images(id, list, &mut tileset, (width, height), &signature)?;
+            crate::log!("map {id}: saved {} sprites in {} ms", list.len(), unsafe { GetTickCount() }.wrapping_sub(started));
+        }
+        let all: Vec<&Sprite> = list.iter().collect();
+        let cells = passage::blocked(&all, &tileset.flags, width, height, |id| tileset.is_sparse(id));
+        blocked = Some((0..cells.len()).filter(|&i| cells[i]).map(|i| [i % width, i / width]).collect());
     }
-    let mut tileset = Tileset::default();
-    tileset.flags = flags.clone();
-    tileset.set_names(&names);
+    if let Some(blocked) = blocked.as_ref().filter(|_| tagged) {
+        mark_regions(id, blocked)?;
+    }
+    Ok(Saved { signature, blocked })
+}
+
+/// Draws the layers of map `id`, `size` cells large, to images, puts their
+/// fog blocks in the map's note, and saves the map and the sprites' file.
+fn save_images(id: i32, list: &[Sprite], tileset: &mut Tileset, size: (usize, usize), signature: &str) -> Result<(), String> {
     let split: Vec<_> = list.iter().map(|s| tileset.split(&s.tiles)).collect();
     let order = draw_order(list);
     let mut layers = Vec::new();
@@ -956,7 +1001,7 @@ fn save_map(id: i32, list: &[Sprite], dirty: bool, stored: Option<&str>) -> Resu
             }
             continue;
         }
-        let mut pixels = Pixels::new(width * TILE, height * TILE);
+        let mut pixels = Pixels::new(size.0 * TILE, size.1 * TILE);
         for i in drawn {
             let s = &list[i];
             let image = tileset.image(s.width, s.height, &split[i][layer]);
@@ -979,26 +1024,49 @@ fn save_map(id: i32, list: &[Sprite], dirty: bool, stored: Option<&str>) -> Resu
             )
         })
         .collect();
-    let all: Vec<&Sprite> = list.iter().collect();
-    let table = |near| passage::cells_table(&passage::cells(&all, &flags, width, height, near), width, height);
-    let (cells, near) = (table(false), table(true));
-    let mut sparse: Vec<u16> = cells.iter().flat_map(|t| &t.data).copied().filter(|&id| tileset.is_sparse(id)).collect();
-    sparse.sort_unstable();
-    sparse.dedup();
     // The note loses the blocks of the last save and gets the new ones at
     // its end, with ids after the other fogs'.
     let ours = format!(r#"(?:\r?\n)?<fog effect>(?:[^<]|<[^\/])*?name: *"Parallax{id:03}_(?:Below|Above)"(?:[^<]|<[^\/])*<\/fog effect>"#);
-    ruby(&format!(
-        r#"begin; m = $parallax_mapper_map; n = m.note.to_s.gsub(/{ours}/i, ''); top = n.scan(/<fog effect>((?:[^<]|<[^\/])*)<\/fog effect>/i).map {{ |b| b[0][/id: *(\d+)/i, 1].to_i }}.max || 0; b = [{blocks}]; unless b.empty?; n += "\r\n" unless n.empty? || n.end_with?("\n"); n += b.join("\r\n"); end; m.note = n; save_data(m, sprintf('Data/Map%03d.rvdata2', {id})); {save}; 'ok'; rescue Exception => e; '!' + e.message.to_s; ensure; $parallax_mapper_map = nil; end"#,
+    run_ruby(&format!(
+        r#"begin; m = $data_maps[{id}] || load_data(sprintf('Data/Map%03d.rvdata2', {id})); n = m.note.to_s.gsub(/{ours}/i, ''); top = n.scan(/<fog effect>((?:[^<]|<[^\/])*)<\/fog effect>/i).map {{ |b| b[0][/id: *(\d+)/i, 1].to_i }}.max || 0; b = [{blocks}]; unless b.empty?; n += "\r\n" unless n.empty? || n.end_with?("\n"); n += b.join("\r\n"); end; m.note = n; save_data(m, sprintf('Data/Map%03d.rvdata2', {id})); {save}; 'ok'; rescue Exception => e; '!' + e.message.to_s; end"#,
         blocks = blocks.join(", "),
-        save = sprites::save_code(id, list, &signature, cells.as_ref(), near.as_ref(), &sparse),
+        save = sprites::save_code(id, list, signature),
     ))?;
     for path in emptied {
         std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         crate::log!("map {id}: deleted {}, its layer has no tiles", path.display());
     }
-    Ok(Some(signature))
+    Ok(())
 }
+
+/// Gives the cells `blocked` of map `id` the region that blocks the player,
+/// and gives the cells it did so before and that are free now the region they
+/// had, which the sprites' file keeps. Regions set by hand stay, 19 too. The
+/// shadow in the low byte stays. The table changes in place, as the editor
+/// paints on it.
+fn mark_regions(id: i32, blocked: &[[usize; 2]]) -> Result<(), String> {
+    let changed = run_ruby(&regions_code(id, blocked))?;
+    if changed != "0/0" {
+        crate::log!("map {id}: region {BLOCK_REGION} set/cleared in {changed} cells");
+        overlay::redraw();
+    }
+    Ok(())
+}
+
+/// The Ruby code of `mark_regions`. Its value is how many cells it set and
+/// cleared, separated by a slash.
+fn regions_code(id: i32, blocked: &[[usize; 2]]) -> String {
+    let (map, file) = (format!("Data/Map{id:03}.rvdata2"), sprites::file(id));
+    format!(
+        "begin; m = $data_maps[{id}] || load_data('{map}'); t = m.data; d = load_data('{file}'); old = d['regions'] || {{}}; now = {{}}; set = 0; cleared = 0; \
+         region = lambda {{ |c| t[c[0], c[1], 3] >> 8 }}; \
+         put = lambda {{ |c, r| t[c[0], c[1], 3] = r << 8 | t[c[0], c[1], 3] & 0xff }}; \
+         {blocked:?}.each {{ |c| r = region.call(c); now[c] = r == {BLOCK_REGION} && old.key?(c) ? old[c] : r; if r != {BLOCK_REGION}; put.call(c, {BLOCK_REGION}); set += 1; end }}; \
+         old.each {{ |c, r| next if now.key?(c) || c[0] >= t.xsize || c[1] >= t.ysize || r == {BLOCK_REGION} || region.call(c) != {BLOCK_REGION}; put.call(c, r); cleared += 1 }}; \
+         save_data(m, '{map}') if set + cleared > 0; if now != old; d['regions'] = now; save_data(d, '{file}'); end; \"#{{set}}/#{{cleared}}\"; rescue Exception => e; '!' + e.message.to_s; end"
+    )
+}
+
 
 #[cfg(test)]
 mod tests {

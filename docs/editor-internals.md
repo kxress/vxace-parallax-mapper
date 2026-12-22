@@ -43,7 +43,7 @@ Save Project is `WM_COMMAND` 57603 (Ctrl+S). The editor's data lives in Ruby, an
 5. `save_data($data_maps[id], 'Data/Map%03d.rvdata2')` for each map changed since the last save
 6. `$data_maps.delete(id)` for each other map
 
-Painting tiles changes the map's Table directly, without Ruby. The editor's Ruby helpers, such as `rpgvx_load` and `rpgvx_save`, are one string in the exe, starting `def rm_iv`.
+Painting tiles changes the map's Table directly, without Ruby. A change that Ruby makes in the same Table shows in the editor on the next paint. Saving empties the editor's undo history. The high byte of layer 3 is the cell's region, and the low bits are the shadow. The editor's Ruby helpers, such as `rpgvx_load` and `rpgvx_save`, are one string in the exe, starting `def rm_iv`.
 
 The DLL reads Tables, such as a tileset's flags, by asking Ruby for `table._dump(0).unpack('H*')[0]`, and writes one with `Table._load([hex].pack('H*'))`. A dump is five 32-bit integers (number of dimensions, x, y and z sizes, element count), then the elements as 16-bit integers, all little endian. Element (x, y, z) is at (z * ysize + y) * xsize + x.
 

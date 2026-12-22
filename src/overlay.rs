@@ -1,6 +1,5 @@
 // Draws the open map's fog layers and the mapper's sprites on the editor's
-// map view, and, when asked, which directions the mapper's tiles block in
-// game.
+// map view, and, when asked, the cells the mapper's tiles block in game.
 //
 // The map view's OnDraw paints one tile row at a time into a 32-bit DIB
 // section, the row strip, and then blits the strip to the window. For each
@@ -17,7 +16,7 @@
 
 use crate::fog_image::{mul, FogImage};
 use crate::fog_note::{self, Fog};
-use crate::passage::{Table, BLOCKED};
+use crate::passage::Table;
 use crate::patch;
 use crate::sys::*;
 use core::ffi::c_void;
@@ -38,13 +37,11 @@ const PLAYER_DEPTH: i32 = 100;
 const NOTE_INTERVAL: u32 = 500;
 /// The selection's outline width in screen pixels.
 const OUTLINE: i32 = 2;
-/// How strongly the passage view tints, from 0 to 255, a cell that blocks
-/// every direction, the blocked sides of a cell, and a passable cell.
+/// How strongly the passage view tints, from 0 to 255, a blocked cell and
+/// the frame around it.
 const BLOCKED_TINT: u8 = 110;
-const SIDE_TINT: u8 = 210;
-const PASSABLE_TINT: u8 = 80;
+const FRAME_TINT: u8 = 210;
 const BLOCKED_COLOR: u32 = 0xff0000;
-const PASSABLE_COLOR: u32 = 0x2080ff;
 
 /// An editor build on Steam. Its default branch has Workshop support; its
 /// "original" branch has the editor from before that. Both have the same map
@@ -119,7 +116,7 @@ static LAST_VIEW: AtomicUsize = AtomicUsize::new(0);
 pub static SHOW_LOWER: AtomicBool = AtomicBool::new(true);
 pub static SHOW_UPPER: AtomicBool = AtomicBool::new(true);
 pub static SHOW_ALL: AtomicBool = AtomicBool::new(true);
-/// Shows which directions the mapper's tiles block in game.
+/// Shows the cells the mapper's tiles block in game.
 pub static SHOW_PASSAGE: AtomicBool = AtomicBool::new(false);
 
 struct Layer {
@@ -174,9 +171,9 @@ struct Paint {
     outlines: Vec<Outline>,
     /// A closed line through these map pixels, the lasso being drawn.
     lasso: Vec<(i32, i32)>,
-    /// The map's width in cells and, by cell, the directions the mapper's
-    /// tiles block, when the passage view is on. See passage::passage.
-    passage: Option<(usize, Vec<Option<u8>>)>,
+    /// The map's width in cells and whether the mapper's tiles block each
+    /// cell, when the passage view is on.
+    passage: Option<(usize, Vec<bool>)>,
 }
 
 thread_local! {
@@ -245,6 +242,16 @@ pub fn show(lower: bool, upper: bool) {
     redraw();
 }
 
+/// True when the open map's note lets the mapper set regions.
+pub fn map_marks_regions() -> bool {
+    STATE.with(|state| {
+        let Ok(mut state) = state.try_borrow_mut() else { return true };
+        state.read_at = None;
+        state.refresh();
+        crate::mapper::marks_regions(&state.note)
+    })
+}
+
 pub unsafe fn in_dialog(hwnd: HWND) -> bool {
     class_name(GetAncestor(hwnd, GA_ROOT)) == "#32770"
 }
@@ -291,7 +298,7 @@ unsafe fn prepare(view: *mut u8) -> Option<Paint> {
         items.sort_by_key(|i| i.depth);
         // After items, which finds the brush under the mouse.
         let (width, height) = (state.map_size.0.max(0) as usize, state.map_size.1.max(0) as usize);
-        let passage = passage.then(|| (width, crate::mapper::passage(state.map_id, &state.flags, width, height)));
+        let passage = (passage && crate::mapper::marks_regions(&state.note)).then(|| (width, crate::mapper::blocked(state.map_id, &state.flags, width, height)));
         let shows = !items.is_empty() || !outlines.is_empty() || !lasso.is_empty() || passage.is_some();
         shows.then_some(Paint { map_size: state.map_size, items, outlines, lasso, passage })
     })
@@ -387,22 +394,18 @@ impl Paint {
                 blend(dst, src, item.opacity, item.blend);
             }
         }
-        let blocked = self.passage.as_ref().and_then(|(columns, cells)| {
-            let (x, y) = (usize::try_from(x).ok()?, usize::try_from(y).ok()?);
-            if x < *columns { cells.get(y * columns + x).copied().flatten() } else { None }
+        let blocked = self.passage.as_ref().is_some_and(|(columns, cells)| {
+            let (x, y) = (x.max(0) as usize, y.max(0) as usize);
+            x < *columns && cells.get(y * columns + x) == Some(&true)
         });
-        if let Some(blocked) = blocked {
+        if blocked {
             let thick = (tile / 8).max(1);
-            let inside = if blocked == BLOCKED { tint(BLOCKED_COLOR, BLOCKED_TINT) } else { tint(PASSABLE_COLOR, PASSABLE_TINT) };
-            let side = tint(BLOCKED_COLOR, SIDE_TINT);
+            let (inside, frame) = (tint(BLOCKED_COLOR, BLOCKED_TINT), tint(BLOCKED_COLOR, FRAME_TINT));
             for map_y in top..bottom {
                 for map_x in left..right {
-                    let on_side = (blocked & 1 != 0 && map_y >= top + tile - thick)
-                        || (blocked & 2 != 0 && map_x < left + thick)
-                        || (blocked & 4 != 0 && map_x >= left + tile - thick)
-                        || (blocked & 8 != 0 && map_y < top + thick);
-                    let color = if on_side { side } else { inside };
-                    blend(core::slice::from_raw_parts_mut(at(map_x, map_y), 1), &[color], 255, 0);
+                    let (from_left, from_top) = (map_x - left, map_y - top);
+                    let edge = from_left < thick || from_top < thick || from_left >= tile - thick || from_top >= tile - thick;
+                    blend(core::slice::from_raw_parts_mut(at(map_x, map_y), 1), &[if edge { frame } else { inside }], 255, 0);
                 }
             }
         }
