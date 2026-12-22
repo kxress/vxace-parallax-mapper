@@ -173,9 +173,11 @@ pub unsafe fn menu_bar() -> Option<HWND> {
     menu_bar_object().map(|bar| window_of(bar))
 }
 
-/// The menu that is open now, of the editor's own.
+/// The menu that is open now, of the editor's own. The main window is of the
+/// same kind and has a toolbar inside too, but only it has a caption.
 pub unsafe fn open_menu() -> Option<HWND> {
-    let is_menu = |hwnd: &HWND| IsWindowVisible(*hwnd) != 0 && class_name(*hwnd).starts_with(MENU_CLASS) && class_name(GetWindow(*hwnd, GW_CHILD)).starts_with(MENU_CHILD_CLASS);
+    let has_caption = |hwnd: HWND| GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION;
+    let is_menu = |hwnd: &HWND| IsWindowVisible(*hwnd) != 0 && !has_caption(*hwnd) && class_name(*hwnd).starts_with(MENU_CLASS) && class_name(GetWindow(*hwnd, GW_CHILD)).starts_with(MENU_CHILD_CLASS);
     thread_windows().into_iter().find(is_menu)
 }
 
