@@ -1,8 +1,7 @@
-// The strip under the toolbar's Reference button: how the selected reference
-// image shows. It is a single row, so that the map stays in view, and does not
-// grow with the number of images. Two of its buttons open a
-// box under them, one at a time: the list of images, and where the selected one
-// goes. The strip closes when the user clicks anywhere else.
+// The panel under the toolbar's Reference button, laid out like the layers of
+// image editors: the blend mode and the opacity of the selected reference image,
+// the list of images with the topmost first, and a row of buttons for the
+// selected one. It closes when the user clicks anywhere else.
 
 use crate::fog_image::FogImage;
 use crate::icons::{self, Icon};
@@ -19,144 +18,106 @@ use std::sync::Arc;
 
 const CLASS_NAME: &str = "VxAceParallaxMapperReferences";
 const PAD: i32 = 6;
-/// The strip's controls, and the strip around them.
+const WIDTH: i32 = 306;
+const INNER: i32 = WIDTH - 2 * PAD;
+/// The space between the rows, and the height of the first one.
+const GAP: i32 = 5;
 const CONTROL: i32 = 26;
-const STRIP_H: i32 = CONTROL + 2 * PAD;
+const BLEND_W: i32 = 88;
+/// The rows of the list. More than fit scroll.
+const ROW: i32 = 28;
+const ROWS: usize = 5;
 /// The size of an image's small picture.
-const THUMB: (i32, i32) = (28, 20);
-/// A line between groups, with the space around it.
-const LINE_W: i32 = 13;
-/// The strip's controls, from the left, with their widths. None is a line.
-const STRIP: [Option<(Part, i32)>; 8] = [
-    Some((Part::Images, 184)),
-    Some((Part::Add, 28)),
+const THUMB: (i32, i32) = (28, 18);
+/// The buttons under the list, from the left. None is a line between groups.
+/// Remove is at the right end.
+const BUTTON: i32 = 24;
+const LINE_W: i32 = 9;
+const BUTTONS: [Option<(Part, Icon, &str)>; 13] = [
+    Some((Part::Add, Icon::AddPicture, "Add image...")),
     None,
-    Some((Part::Blend, 88)),
-    Some((Part::Opacity, 150)),
+    Some((Part::Align(Align::Left), Icon::AlignLeft, "Align with the left edge of the map")),
+    Some((Part::Align(Align::Center), Icon::AlignCenter, "Center on the map horizontally")),
+    Some((Part::Align(Align::Right), Icon::AlignRight, "Align with the right edge of the map")),
     None,
-    Some((Part::Position, 42)),
-    Some((Part::Move, 28)),
+    Some((Part::Align(Align::Top), Icon::AlignTop, "Align with the top edge of the map")),
+    Some((Part::Align(Align::Middle), Icon::AlignMiddle, "Center on the map vertically")),
+    Some((Part::Align(Align::Bottom), Icon::AlignBottom, "Align with the bottom edge of the map")),
+    None,
+    Some((Part::Actual, Icon::Actual, "Original size\nAt the map's top left corner")),
+    Some((Part::Cover, Icon::Cover, "Cover map\nScales it to fill the map, keeping its shape")),
+    Some((Part::Move, Icon::Move, "Move or resize\nDrag on the map. Esc to end")),
 ];
-const SPACE: i32 = 4;
-/// Without images the strip has one button and says what it is for.
+const REMOVE: (Part, Icon, &str) = (Part::Remove, Icon::Delete, "Remove (Del)");
+/// Without images the panel has one button and says what it is for.
 const ADD_W: i32 = 112;
 const ABOUT: &str = "Images to trace over. Not in the game.";
-/// The list of images.
-const LIST_W: i32 = 252;
-const ROW: i32 = 30;
-/// What aligns the image: the sides, then the top and bottom. A line is
-/// between them.
-const ALIGNS: [(Align, Icon, &str); 6] = [
-    (Align::Left, Icon::AlignLeft, "Align with the left edge of the map"),
-    (Align::Center, Icon::AlignCenter, "Center on the map horizontally"),
-    (Align::Right, Icon::AlignRight, "Align with the right edge of the map"),
-    (Align::Top, Icon::AlignTop, "Align with the top edge of the map"),
-    (Align::Middle, Icon::AlignMiddle, "Center on the map vertically"),
-    (Align::Bottom, Icon::AlignBottom, "Align with the bottom edge of the map"),
-];
-const ALIGN_W: i32 = 30;
-/// Under those, what is used too seldom to know by an icon alone.
-const FITS: [(Part, Icon, &str); 2] = [(Part::Actual, Icon::Actual, "Original size"), (Part::Cover, Icon::Cover, "Cover map")];
-const POSITION_W: i32 = 6 * ALIGN_W + LINE_W + 2 * PAD;
 
 /// What the mouse can click.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Part {
-    /// Opens the list of images.
-    Images,
-    Image(usize),
-    Remove(usize),
-    Add,
     Blend,
     Opacity,
-    /// Opens the box that says where the image goes.
-    Position,
+    Image(usize),
+    Add,
     Align(Align),
     Actual,
     Cover,
     Move,
+    /// Takes the selected image off the map.
+    Remove,
 }
 
 /// Left, top, width and height.
 type Area = (i32, i32, i32, i32);
 
-/// Where everything goes. A part that is over another comes before it.
 struct Layout {
     parts: Vec<(Part, Area)>,
-    /// The strip, and the box that is open under it.
-    boxes: Vec<Area>,
-    /// Lines between groups, as wide or as high as a pixel.
+    /// The list, and lines between buttons.
+    list: Area,
     lines: Vec<Area>,
+    size: (i32, i32),
 }
 
-/// The layout with `images` images, and with the box open that the part `open`
-/// opens.
-fn layout(images: usize, open: Option<Part>) -> Layout {
-    let mut l = Layout { parts: Vec::new(), boxes: Vec::new(), lines: Vec::new() };
+/// Where everything goes with `images` images, when the list starts with the
+/// row `first`.
+fn layout(images: usize, first: usize) -> Layout {
+    let mut l = Layout { parts: Vec::new(), list: (0, 0, 0, 0), lines: Vec::new(), size: (WIDTH, 0) };
     if images == 0 {
         l.parts.push((Part::Add, (PAD, PAD, ADD_W, CONTROL)));
         // The text is measured when it is drawn. This is its room.
-        l.boxes.push((0, 0, PAD + ADD_W + 10 + ABOUT.len() as i32 * 6, STRIP_H));
+        l.size = (PAD + ADD_W + 10 + ABOUT.len() as i32 * 6, CONTROL + 2 * PAD);
         return l;
     }
+    l.parts.push((Part::Blend, (PAD, PAD, BLEND_W, CONTROL)));
+    l.parts.push((Part::Opacity, (PAD + BLEND_W + 4, PAD, INNER - BLEND_W - 4, CONTROL)));
+    let top = PAD + CONTROL + GAP;
+    let shown = images.min(ROWS);
+    l.list = (PAD, top, INNER, shown as i32 * ROW + 2);
+    // The topmost image comes first.
+    for (row, i) in (0..images).rev().skip(first).take(shown).enumerate() {
+        l.parts.push((Part::Image(i), (PAD + 1, top + 1 + row as i32 * ROW, INNER - 2, ROW)));
+    }
+    let y = top + l.list.3 + GAP;
     let mut x = PAD;
-    for control in STRIP {
-        match control {
-            Some((part, w)) => {
-                l.parts.push((part, (x, PAD, w, CONTROL)));
-                x += w + SPACE;
+    for button in BUTTONS {
+        match button {
+            Some((part, _, _)) => {
+                l.parts.push((part, (x, y, BUTTON, BUTTON)));
+                x += BUTTON;
             }
             None => {
-                l.lines.push((x + (LINE_W - SPACE) / 2, PAD + 3, 1, CONTROL - 6));
+                l.lines.push((x + LINE_W / 2, y + 3, 1, BUTTON - 6));
                 x += LINE_W;
             }
         }
     }
-    let width = x - SPACE + PAD;
-    l.boxes.push((0, 0, width, STRIP_H));
-    // The borders of the box and the strip are the same line.
-    let top = STRIP_H - 1;
-    match open {
-        Some(Part::Images) => {
-            // The topmost image comes first.
-            for (row, i) in (0..images).rev().enumerate() {
-                let y = top + PAD + row as i32 * ROW;
-                l.parts.push((Part::Remove(i), (LIST_W - PAD - 28, y + 2, 26, ROW - 4)));
-                l.parts.push((Part::Image(i), (PAD, y, LIST_W - 2 * PAD, ROW)));
-            }
-            l.boxes.push((0, top, LIST_W, images as i32 * ROW + 2 * PAD));
-        }
-        Some(Part::Position) => {
-            let left = width - POSITION_W;
-            let mut x = left + PAD;
-            for (i, (align, _, _)) in ALIGNS.into_iter().enumerate() {
-                if i == 3 {
-                    l.lines.push((x + LINE_W / 2, top + PAD + 3, 1, CONTROL - 6));
-                    x += LINE_W;
-                }
-                l.parts.push((Part::Align(align), (x, top + PAD, ALIGN_W, CONTROL)));
-                x += ALIGN_W;
-            }
-            let mut y = top + PAD + CONTROL + 5;
-            l.lines.push((left + PAD, y, POSITION_W - 2 * PAD, 1));
-            y += 6;
-            for (part, _, _) in FITS {
-                l.parts.push((part, (left + PAD, y, POSITION_W - 2 * PAD, CONTROL)));
-                y += CONTROL;
-            }
-            l.boxes.push((left, top, POSITION_W, y + PAD - top));
-        }
-        _ => {}
-    }
+    l.parts.push((REMOVE.0, (WIDTH - PAD - BUTTON, y, BUTTON, BUTTON)));
+    l.size.1 = y + BUTTON + PAD;
     l
 }
 
 impl Layout {
-    fn size(&self) -> (i32, i32) {
-        let far = |end: fn(&Area) -> i32| self.boxes.iter().map(end).max().unwrap_or(0);
-        (far(|b| b.0 + b.2), far(|b| b.1 + b.3))
-    }
-
     fn part_at(&self, x: i32, y: i32) -> Option<Part> {
         let inside = |(left, top, w, h): Area| (left..left + w).contains(&x) && (top..top + h).contains(&y);
         self.parts.iter().find(|&&(_, area)| inside(area)).map(|p| p.0)
@@ -165,6 +126,14 @@ impl Layout {
     fn area(&self, part: Part) -> Option<Area> {
         self.parts.iter().find(|p| p.0 == part).map(|p| p.1)
     }
+}
+
+/// The first row of a list of `images` that starts at `first`, scrolled just
+/// far enough to show the image `selected`.
+fn scrolled(images: usize, first: usize, selected: Option<usize>) -> usize {
+    let last = images.saturating_sub(ROWS);
+    let Some(row) = selected.filter(|&i| i < images).map(|i| images - 1 - i) else { return first.min(last) };
+    first.clamp((row + 1).saturating_sub(ROWS), row).min(last)
 }
 
 /// The opacity in percent that the bar at `area` has with the mouse at `x`.
@@ -214,33 +183,35 @@ fn named(c: &mut Canvas, image: &Image, (x, y, w, h): Area) {
     c.text(x + left, y + h / 2, &name, Font::Normal, if image.image.is_some() { ui::TEXT } else { ui::TEXT_OFF });
 }
 
-/// How the selected image shows, and which box is open.
+/// How the selected image shows, and the first row of the list.
 struct Look {
     selected: Option<usize>,
     opacity: u8,
     blend: Blend,
-    open: Option<Part>,
+    first: usize,
 }
 
 fn render(images: &[Image], look: &Look, hover: Option<Part>, pressed: Option<Part>) -> Canvas {
-    let l = layout(images.len(), look.open);
-    let (width, height) = l.size();
+    let l = layout(images.len(), look.first);
+    let (width, height) = l.size;
     let mut c = Canvas::new(width, height);
-    for &(x, y, w, h) in &l.boxes {
-        c.fill(x, y, w, h, ui::BORDER);
-        c.gradient(x + 1, y + 1, w - 2, h - 2, 0xffffff, 0xeef5ff);
+    c.fill(0, 0, width, height, ui::BORDER);
+    c.gradient(1, 1, width - 2, height - 2, 0xffffff, 0xeef5ff);
+    if images.is_empty() {
+        c.text(PAD + ADD_W + 10, height / 2, ABOUT, Font::Normal, ui::TEXT_SOFT);
+    } else {
+        let (x, y, w, h) = l.list;
+        c.fill(x, y, w, h, 0xb7cbe6);
+        c.fill(x + 1, y + 1, w - 2, h - 2, 0xffffff);
     }
     for &(x, y, w, h) in &l.lines {
         c.fill(x, y, w, h, 0xb7cbe6);
     }
-    if images.is_empty() {
-        c.text(PAD + ADD_W + 10, STRIP_H / 2, ABOUT, Font::Normal, ui::TEXT_SOFT);
-    }
-    for &(part, area) in l.parts.iter().rev() {
+    for &(part, area) in &l.parts {
         let (x, y, w, h) = area;
         let over = hover == Some(part) && (pressed.is_none() || pressed == Some(part));
         let face = match () {
-            _ if look.open == Some(part) || (part == Part::Blend && pressed == Some(part)) => Face::Open,
+            _ if part == Part::Blend && pressed == Some(part) => Face::Open,
             _ if over && pressed == Some(part) => Face::Down,
             _ if over => Face::Over,
             _ => Face::Plain,
@@ -258,63 +229,47 @@ fn render(images: &[Image], look: &Look, hover: Option<Part>, pressed: Option<Pa
                 c.round_rect(left, top, wide, high, 2.0, 0xffffff, 0xffffff);
                 let filled = (w - 2) * look.opacity as i32 / 100;
                 c.round_rect(left, top, filled.max(4) as f32, high, 2.0, 0xd3e6fc, 0xa2c8f4);
-                let word = c.text(x + 9, middle, "Opacity", Font::Normal, ui::TEXT);
-                // The number goes along with the end of the filled part, inside
-                // it. In a short one it stays beside the word.
+                c.text(x + 9, middle, "Opacity", Font::Normal, ui::TEXT);
                 let percent = format!("{}%", look.opacity);
-                let number = x + filled - 7 - c.text_width(&percent, Font::Normal);
-                c.text(number.max(word + 6), middle, &percent, Font::Normal, ui::TEXT);
-            }
-            Part::Images => {
-                button(&mut c, area, face);
-                if let Some(image) = look.selected.and_then(|i| images.get(i)) {
-                    named(&mut c, image, (x + 4, y, w - 4 - 21, h));
-                }
-                icons::draw(&mut c, Icon::More, x + w - 20, icon_y, true);
+                c.text(x + w - 9 - c.text_width(&percent, Font::Normal), middle, &percent, Font::Normal, ui::TEXT);
             }
             Part::Image(i) => {
-                if look.selected == Some(i) || over || hover == Some(Part::Remove(i)) {
+                if look.selected == Some(i) || over {
                     let (fill, edge) = if look.selected == Some(i) { (0xffe2b0, 0xdcb679) } else { (0xfff6e4, 0xf0dcb8) };
-                    let (left, top, wide, high) = (x as f32, y as f32 + 1.0, w as f32, h as f32 - 2.0);
-                    c.round_rect(left, top, wide, high, 3.0, fill, fill);
-                    c.round_frame(left, top, wide, high, 3.0, edge);
+                    c.fill(x, y, w, h, edge);
+                    c.fill(x + 1, y + 1, w - 2, h - 2, fill);
                 }
-                named(&mut c, &images[i], (x + 5, y, w - 5 - 32, h));
-            }
-            Part::Remove(i) => {
-                if look.selected == Some(i) || over || hover == Some(Part::Image(i)) {
-                    flat(&mut c, area, face);
-                    icons::draw(&mut c, Icon::Delete, x + 5, icon_y, true);
-                }
+                named(&mut c, &images[i], (x + 6, y, w - 6 - 10, h));
             }
             Part::Add if images.is_empty() => {
                 button(&mut c, area, face);
                 icons::draw(&mut c, Icon::AddPicture, x + 7, icon_y, true);
                 c.text(x + 29, middle, "Add image...", Font::Normal, ui::TEXT);
             }
-            Part::Actual | Part::Cover => {
-                flat(&mut c, area, face);
-                if let Some(&(_, icon, name)) = FITS.iter().find(|f| f.0 == part) {
-                    icons::draw(&mut c, icon, x + 7, icon_y, true);
-                    c.text(x + 31, middle, name, Font::Normal, ui::TEXT);
+            _ => {
+                // Like the toolbar's, these have no frame until the mouse is
+                // on them.
+                if face != Face::Plain {
+                    button(&mut c, area, face);
                 }
-            }
-            Part::Add | Part::Move | Part::Position | Part::Align(_) => {
-                flat(&mut c, area, face);
-                let icon = match part {
-                    Part::Add => Icon::AddPicture,
-                    Part::Move => Icon::Move,
-                    Part::Align(align) => ALIGNS.iter().find(|a| a.0 == align).map_or(Icon::AlignLeft, |a| a.1),
-                    _ => Icon::Position,
-                };
-                icons::draw(&mut c, icon, x + if part == Part::Position { 6 } else { (w - 16) / 2 }, icon_y, true);
-                if part == Part::Position {
-                    icons::draw(&mut c, Icon::More, x + w - 18, icon_y, true);
+                if let Some((_, icon, _)) = info(part) {
+                    icons::draw(&mut c, icon, x + 4, icon_y, true);
                 }
             }
         }
     }
+    if images.len() > ROWS {
+        // How much of the list shows, and where in it that is.
+        let (x, y, w, h) = l.list;
+        let (track, all) = (h - 6, images.len() as i32);
+        c.round_rect((x + w - 6) as f32, (y + 3 + track * look.first as i32 / all) as f32, 3.0, (track * ROWS as i32 / all) as f32, 1.5, 0x9db9de, 0x9db9de);
+    }
     c
+}
+
+/// The button in the last row for `part`.
+fn info(part: Part) -> Option<(Part, Icon, &'static str)> {
+    BUTTONS.into_iter().flatten().chain([REMOVE]).find(|b| b.0 == part)
 }
 
 /// How a button looks.
@@ -322,16 +277,9 @@ fn render(images: &[Image], look: &Look, hover: Option<Part>, pressed: Option<Pa
 enum Face {
     Plain,
     Over,
-    /// What it opens is open.
+    /// Its menu is open.
     Open,
     Down,
-}
-
-/// A button that has no frame until the mouse is on it, like the toolbar's.
-fn flat(c: &mut Canvas, area: Area, face: Face) {
-    if face != Face::Plain {
-        button(c, area, face);
-    }
 }
 
 fn button(c: &mut Canvas, (x, y, w, h): Area, face: Face) {
@@ -347,25 +295,26 @@ fn button(c: &mut Canvas, (x, y, w, h): Area, face: Face) {
 }
 
 fn layout_now() -> Layout {
-    layout(mapper::reference_images().0.len(), OPEN.get())
+    let (images, _) = mapper::reference_images();
+    layout(images.len(), FIRST.get().min(images.len().saturating_sub(ROWS)))
 }
 
 fn render_now() -> Canvas {
     let (images, selected) = mapper::reference_images();
     let images: Vec<Image> = images.into_iter().map(|(name, image)| Image { name, image }).collect();
     let status = mapper::status();
-    let look = Look { selected, opacity: status.reference_opacity.unwrap_or(50), blend: status.reference_blend, open: OPEN.get() };
+    let look = Look { selected, opacity: status.reference_opacity.unwrap_or(50), blend: status.reference_blend, first: FIRST.get().min(images.len().saturating_sub(ROWS)) };
     render(&images, &look, HOVER.get(), PRESSED.get())
 }
 
 static WINDOW: AtomicUsize = AtomicUsize::new(0);
 static TIPS: AtomicUsize = AtomicUsize::new(0);
-/// When the strip last closed, in GetTickCount's milliseconds.
+/// When the panel last closed, in GetTickCount's milliseconds.
 static CLOSED: AtomicU32 = AtomicU32::new(0);
 
 thread_local! {
-    /// The part whose box is open: Images or Position.
-    static OPEN: Cell<Option<Part>> = const { Cell::new(None) };
+    /// The first row of the list that shows.
+    static FIRST: Cell<usize> = const { Cell::new(0) };
     /// What is under the mouse, and what the mouse holds down.
     static HOVER: Cell<Option<Part>> = const { Cell::new(None) };
     static PRESSED: Cell<Option<Part>> = const { Cell::new(None) };
@@ -376,20 +325,21 @@ pub unsafe fn install() {
     register(CLASS_NAME, 0, window_proc);
 }
 
-/// True when the press that the caller handles closed the strip.
+/// True when the press that the caller handles closed the panel.
 pub fn just_closed() -> bool {
     unsafe { GetTickCount() }.wrapping_sub(CLOSED.load(Relaxed)) < 200
 }
 
-/// Opens the strip for the main window `frame` with its top left corner at
+/// Opens the panel for the main window `frame` with its top left corner at
 /// `corner` on the screen, or farther left if it is too wide for `frame`.
 pub unsafe fn open(frame: HWND, corner: POINT) {
     close();
-    for state in [&OPEN, &HOVER, &PRESSED] {
+    for state in [&HOVER, &PRESSED] {
         state.set(None);
     }
     TRACKING.set(false);
-    let (width, height) = layout_now().size();
+    show_selected();
+    let (width, height) = layout_now().size;
     let mut over = RECT::default();
     GetWindowRect(frame, &mut over);
     let x = corner.x.min(over.right - width - 10).max(over.left);
@@ -399,44 +349,58 @@ pub unsafe fn open(frame: HWND, corner: POINT) {
     ShowWindow(window, SW_SHOW);
 }
 
-/// Gives the window the shape of the strip and its box, and its parts their
-/// tooltips.
+/// Scrolls the list to the selected image.
+fn show_selected() {
+    let (images, selected) = mapper::reference_images();
+    FIRST.set(scrolled(images.len(), FIRST.get(), selected));
+}
+
+/// Gives the window the size of the panel, and its parts their tooltips.
 unsafe fn arrange(hwnd: HWND) {
     let l = layout_now();
-    let (width, height) = l.size();
-    let shape = CreateRectRgn(0, 0, 0, 0);
-    for &(x, y, w, h) in &l.boxes {
-        let part = CreateRectRgn(x, y, x + w, y + h);
-        CombineRgn(shape, shape, part, RGN_OR);
-        DeleteObject(part);
-    }
-    // The window owns the shape from here on.
-    SetWindowRgn(hwnd, shape, 0);
-    SetWindowPos(hwnd, core::ptr::null_mut(), 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowPos(hwnd, core::ptr::null_mut(), 0, 0, l.size.0, l.size.1, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     InvalidateRect(hwnd, core::ptr::null(), 0);
     let tips = TIPS.swap(0, Relaxed) as HWND;
     if !tips.is_null() {
         DestroyWindow(tips);
     }
-    let (images, selected) = mapper::reference_images();
-    let name = selected.and_then(|i| images.get(i)).map(|i| i.0.clone()).unwrap_or_default();
+    let (images, _) = mapper::reference_images();
     let tip = |part: Part| match part {
-        Part::Images => format!("{name}\nChoose or remove an image"),
-        Part::Image(i) => images[i].0.clone(),
-        // Without images the button has its name in it.
-        Part::Add if !images.is_empty() => "Add image...".into(),
-        Part::Blend => "Blend mode".into(),
-        Part::Position => "Position\nAlign with the map, original size, cover map".into(),
-        Part::Align(align) => ALIGNS.iter().find(|a| a.0 == align).map(|a| a.2.to_string()).unwrap_or_default(),
-        Part::Actual => "Its own size, at the map's top left corner".into(),
-        Part::Cover => "Large enough to cover the map, keeping its shape".into(),
-        Part::Move => "Move or resize\nDrag the image or one of its corners".into(),
-        Part::Remove(_) => "Remove".into(),
-        _ => String::new(),
+        // The button of an empty panel has its name in it.
+        _ if images.is_empty() => "",
+        Part::Blend => "Blend mode",
+        Part::Image(i) => &images[i].0,
+        _ => info(part).map_or("", |b| b.2),
     };
-    let texts: Vec<(RECT, String)> = l.parts.iter().map(|&(part, (x, y, w, h))| (RECT { left: x, top: y, right: x + w, bottom: y + h }, tip(part))).filter(|t| !t.1.is_empty()).collect();
-    let areas: Vec<(RECT, &str)> = texts.iter().map(|(area, text)| (*area, text.as_str())).collect();
+    let areas: Vec<(RECT, &str)> = l.parts.iter().map(|&(part, (x, y, w, h))| (RECT { left: x, top: y, right: x + w, bottom: y + h }, tip(part))).filter(|t| !t.1.is_empty()).collect();
     TIPS.store(add_tips(hwnd, &areas) as usize, Relaxed);
+}
+
+/// Shows the images as they are now, after a change from outside the panel,
+/// such as undo.
+pub unsafe fn refresh() {
+    let hwnd = WINDOW.load(Relaxed) as HWND;
+    if hwnd.is_null() || IsWindow(hwnd) == 0 {
+        return;
+    }
+    let mut client = RECT::default();
+    GetClientRect(hwnd, &mut client);
+    if (client.right, client.bottom) == layout_now().size {
+        InvalidateRect(hwnd, core::ptr::null(), 0);
+    } else {
+        show_selected();
+        arrange(hwnd);
+    }
+}
+
+/// Handles a key of the panel's before the editor, for which Del is a command
+/// in all of its windows. True when the editor must not see it.
+pub unsafe fn on_key(msg: &MSG) -> bool {
+    let removes = msg.hwnd as usize == WINDOW.load(Relaxed) && !msg.hwnd.is_null() && msg.wparam == VK_DELETE;
+    if removes && msg.message == WM_KEYDOWN {
+        run(msg.hwnd, Part::Remove);
+    }
+    removes
 }
 
 /// Opens the list of blending modes under its button.
@@ -490,7 +454,7 @@ unsafe fn handle(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> Option<i
         }
         WM_ERASEBKGND => return Some(1),
         WM_ACTIVATE => {
-            // The main window looks active while the strip is open.
+            // The main window looks active while the panel is open.
             let frame = GetWindow(hwnd, GW_OWNER);
             if wparam & 0xffff != 0 {
                 SendMessageW(frame, WM_NCACTIVATE, 1, 0);
@@ -503,18 +467,15 @@ unsafe fn handle(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> Option<i
             }
             return None;
         }
-        WM_KEYDOWN if wparam == VK_ESCAPE && OPEN.get().is_some() => {
-            OPEN.set(None);
-            arrange(hwnd);
-        }
         WM_KEYDOWN if wparam == VK_ESCAPE => {
             close();
             mapper::focus_view();
         }
-        WM_KEYDOWN if wparam == VK_DELETE => {
-            if let Some(i) = mapper::reference_images().1 {
-                run(hwnd, Part::Remove(i));
-            }
+        WM_MOUSEWHEEL => {
+            let notches = (wparam >> 16) as i16 as i32 / 120;
+            let last = mapper::reference_images().0.len().saturating_sub(ROWS) as i32;
+            FIRST.set((FIRST.get() as i32 - notches).clamp(0, last) as usize);
+            arrange(hwnd);
         }
         WM_MOUSEMOVE => {
             if !TRACKING.replace(true) {
@@ -534,16 +495,8 @@ unsafe fn handle(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> Option<i
             let part = layout_now().part_at(x, y);
             set(&HOVER, part);
             match part {
-                // What opens something does so on the press, like a menu, and
-                // the same button closes it.
-                Some(Part::Images | Part::Position) => {
-                    OPEN.set(if OPEN.get() == part { None } else { part });
-                    arrange(hwnd);
-                }
+                // Like a menu, the list opens on the press.
                 Some(Part::Blend) => {
-                    if OPEN.take().is_some() {
-                        arrange(hwnd);
-                    }
                     set(&PRESSED, part);
                     choose_blend(hwnd);
                     set(&PRESSED, None);
@@ -571,7 +524,7 @@ unsafe fn handle(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> Option<i
             }
         }
         WM_CAPTURECHANGED => {
-            // The mouse is no longer the strip's, as when the user goes to
+            // The mouse is no longer the panel's, as when the user goes to
             // another program.
             if PRESSED.get() == Some(Part::Opacity) {
                 mapper::save_references();
@@ -585,9 +538,13 @@ unsafe fn handle(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> Option<i
 
 unsafe fn run(hwnd: HWND, part: Part) {
     match part {
-        // The list stays open, to go from one image to the next.
         Part::Image(i) => mapper::choose_reference(i),
-        Part::Remove(i) => mapper::remove_reference(i),
+        Part::Remove => {
+            if let Some(i) = mapper::reference_images().1 {
+                mapper::remove_reference(i);
+                show_selected();
+            }
+        }
         Part::Align(align) => mapper::align_reference(align),
         Part::Actual => mapper::match_reference(),
         Part::Cover => mapper::cover_reference(),
@@ -602,7 +559,7 @@ unsafe fn run(hwnd: HWND, part: Part) {
                 toolbar::open_reference_panel();
             }
         }
-        Part::Images | Part::Position | Part::Blend | Part::Opacity => {}
+        Part::Blend | Part::Opacity => {}
     }
     if IsWindow(hwnd) != 0 {
         arrange(hwnd);
@@ -617,23 +574,24 @@ mod tests {
 
     #[test]
     fn every_part_is_where_the_mouse_finds_it() {
-        for (images, open) in [(0, None), (1, None), (3, Some(Part::Images)), (3, Some(Part::Position))] {
-            let l = layout(images, open);
+        for (images, first) in [(0, 0), (1, 0), (3, 0), (9, 4)] {
+            let l = layout(images, first);
             for &(part, (x, y, w, h)) in &l.parts {
-                let inside = |b: &Area| x >= b.0 && y >= b.1 && x + w <= b.0 + b.2 && y + h <= b.1 + b.3;
-                assert!(l.boxes.iter().any(inside), "{part:?} is outside");
+                assert!(x >= 0 && y >= 0 && x + w <= l.size.0 && y + h <= l.size.1, "{part:?} is outside");
                 assert_eq!(l.part_at(x + w / 2, y + h / 2), Some(part));
             }
         }
-        assert_eq!(layout(0, None).parts.len(), 1);
-        // The topmost image, which is the last one, comes first.
-        assert_eq!(layout(3, Some(Part::Images)).part_at(50, STRIP_H + PAD + 3), Some(Part::Image(2)));
+        assert_eq!(layout(0, 0).parts.len(), 1);
     }
 
     #[test]
-    fn the_strip_does_not_grow_with_the_images() {
-        assert_eq!(layout(1, None).size(), layout(9, None).size());
-        assert_eq!(layout(9, None).size().1, STRIP_H);
+    fn the_topmost_image_comes_first_and_the_list_scrolls() {
+        let rows = |images, first| layout(images, first).parts.iter().filter_map(|p| if let Part::Image(i) = p.0 { Some(i) } else { None }).collect::<Vec<_>>();
+        assert_eq!((rows(3, 0), rows(8, 0), rows(8, 3)), (vec![2, 1, 0], vec![7, 6, 5, 4, 3], vec![4, 3, 2, 1, 0]));
+        assert_eq!(layout(5, 0).size, layout(20, 0).size);
+        // The lowest image, one that shows already, the topmost, and a list
+        // that got shorter.
+        assert_eq!((scrolled(8, 0, Some(0)), scrolled(8, 2, Some(3)), scrolled(8, 3, Some(7)), scrolled(4, 3, Some(1)), scrolled(0, 2, None)), (3, 2, 0, 0, 0));
     }
 
     #[test]
@@ -652,14 +610,11 @@ mod tests {
         }
         let image = Arc::new(FogImage::new(pixels));
         let images = |names: &[&str]| names.iter().map(|n| Image { name: n.to_string(), image: Some(image.clone()) }).collect::<Vec<_>>();
-        let look = |selected, opacity, blend, open| Look { selected, opacity, blend, open };
-        let three = images(&["village.png", "a picture with a name that is much too long for the row.jpg", "sketch.bmp"]);
-        render(&[], &look(None, 50, Blend::Normal, None), None, None).save("target/panel0.png");
-        render(&three[..1], &look(Some(0), 50, Blend::Multiply, None), Some(Part::Move), None).save("target/panel1.png");
-        render(&three, &look(Some(1), 80, Blend::Normal, Some(Part::Images)), Some(Part::Image(0)), None).save("target/panel2.png");
-        for opacity in [5, 25, 50, 65, 80, 100] {
-            render(&three, &look(Some(0), opacity, Blend::Normal, None), None, None).save(&format!("target/opacity{opacity}.png"));
-        }
-        render(&three, &look(Some(1), 100, Blend::Overlay, Some(Part::Position)), Some(Part::Align(Align::Middle)), None).save("target/panel3.png");
+        let look = |selected, opacity, blend, first| Look { selected, opacity, blend, first };
+        let many = images(&["1.png", "village.png", "a picture with a name that is much too long for the row.jpg", "sketch.bmp", "5.png", "6.png", "7.png"]);
+        render(&[], &look(None, 50, Blend::Normal, 0), None, None).save("target/panel0.png");
+        render(&many[..1], &look(Some(0), 50, Blend::Multiply, 0), Some(Part::Move), None).save("target/panel1.png");
+        render(&many[1..4], &look(Some(1), 80, Blend::Normal, 0), Some(Part::Image(0)), None).save("target/panel2.png");
+        render(&many, &look(Some(2), 100, Blend::Overlay, 2), Some(Part::Remove), None).save("target/panel3.png");
     }
 }

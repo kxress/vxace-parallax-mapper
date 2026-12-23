@@ -293,6 +293,7 @@ pub fn update() {
             move_tips(TIPS[strip as usize].load(Relaxed) as HWND, strip.window(), &areas);
             InvalidateRect(strip.window(), core::ptr::null(), 0);
         }
+        crate::reference_panel::refresh();
     }
 }
 

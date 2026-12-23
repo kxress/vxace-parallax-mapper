@@ -33,7 +33,7 @@ unsafe fn on_key(msg: &mut MSG) {
         return;
     }
     let key_message = [WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP].contains(&msg.message);
-    if key_message && crate::mapper::on_key(msg) {
+    if key_message && (crate::mapper::on_key(msg) || crate::reference_panel::on_key(msg)) {
         msg.message = WM_NULL;
         return;
     }

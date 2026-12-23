@@ -186,7 +186,6 @@ pub const SWP_NOACTIVATE: u32 = 0x10;
 pub const SW_HIDE: i32 = 0;
 pub const SW_SHOWNA: i32 = 8;
 pub const SW_SHOW: i32 = 5;
-pub const RGN_OR: i32 = 2;
 pub const MB_OKCANCEL: u32 = 0x1;
 pub const MB_ICONINFORMATION: u32 = 0x40;
 pub const MB_DEFBUTTON2: u32 = 0x100;
@@ -343,7 +342,6 @@ extern "system" {
     pub fn SetWindowPos(hwnd: HWND, after: HWND, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> BOOL;
     pub fn ShowWindow(hwnd: HWND, show: i32) -> BOOL;
     pub fn DestroyWindow(hwnd: HWND) -> BOOL;
-    pub fn SetWindowRgn(hwnd: HWND, region: HGDIOBJ, redraw: BOOL) -> i32;
     pub fn PostMessageW(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> BOOL;
     pub fn SetCursor(cursor: HANDLE) -> HANDLE;
     pub fn GetMessageW(msg: *mut MSG, hwnd: HWND, first: u32, last: u32) -> BOOL;
@@ -440,8 +438,6 @@ extern "system" {
     pub fn DeleteDC(dc: HDC) -> BOOL;
     pub fn SelectObject(dc: HDC, obj: HGDIOBJ) -> HGDIOBJ;
     pub fn DeleteObject(obj: HGDIOBJ) -> BOOL;
-    pub fn CreateRectRgn(left: i32, top: i32, right: i32, bottom: i32) -> HGDIOBJ;
-    pub fn CombineRgn(to: HGDIOBJ, a: HGDIOBJ, b: HGDIOBJ, mode: i32) -> i32;
     pub fn CreateDIBSection(dc: HDC, info: *const BITMAPINFOHEADER, usage: u32, bits: *mut *mut c_void, section: HANDLE, offset: u32) -> HGDIOBJ;
     /// `blend` is a BLENDFUNCTION, four bytes passed by value.
     pub fn GdiAlphaBlend(dc: HDC, x: i32, y: i32, w: i32, h: i32, src: HDC, sx: i32, sy: i32, sw: i32, sh: i32, blend: u32) -> BOOL;

@@ -112,11 +112,12 @@ Shifting a map or changing its size can't be undone. After that, only the earlie
 A reference image shows over the map with every tool. Only the editor shows it. It is never in the map, the parallax or the packed game.
 
 1. Click the picture button on the toolbar, then **Add image...**. It takes PNG, JPEG, BMP, GIF and TIFF. The image goes to the map's top left corner at its own size, where the game shows a parallax.
-2. The small arrow beside the picture button opens a strip. Choose a blend mode from its list and drag the **Opacity** bar with the mouse. The modes are Normal, Multiply, Screen and Overlay, as in image editors. Multiply hides the white paper of a drawing, and Screen a black background.
-3. The next button opens a box with six align icons, **Original size** and **Cover map**. Each icon aligns the image in one direction only, with an edge or the middle of the map, and the map view scrolls to show it. **Cover map** makes the image large enough for the whole map. It keeps its shape, so some of it can be outside. **Original size** puts it back at the top left corner at its own size.
-4. The last button starts moving and resizing on the map with the mouse: drag the image, or one of its corners to resize it. Press Esc or click **Done** on the toolbar to end it.
+2. The small arrow beside the picture button opens the panel for the images. It is laid out like the layers of an image editor. The list has the topmost image first and shows five, and more scroll. Click an image, and the rest of the panel works on that one.
+3. Choose a blend mode and drag the **Opacity** bar. The modes are Normal, Multiply, Screen and Overlay. Multiply hides the white paper of a drawing, and Screen a black background.
+4. Place the image with the buttons under the list. Six align it with an edge or the middle of the map. Each moves it in one direction only, and the map scrolls to show it. **Cover map** makes the image large enough for the whole map. It keeps its shape, so some of it can be outside. **Original size** puts it back at the top left corner at its own size.
+5. **Move or resize** closes the panel. Drag the image on the map to move it, or one of its corners to resize it, until you press Esc or click **Done** on the toolbar.
 
-The picture button, or the R key, shows and hides the images. The first button of the strip has the picture and the name of the selected image. It opens the list of images: choose one, or remove one with its red cross. The Del key removes the selected image.
+Once the map has an image, the picture button, or the R key, shows and hides the images. The red cross at the right end of the buttons, or the Del key, removes the selected one.
 
 A map can have more than one image. Each map remembers its own, in the project's `.references` folder, which holds copies. The dot keeps the folder out of what **Compress Game Data** packs.
 
