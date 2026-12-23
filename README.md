@@ -44,7 +44,7 @@ After the zoom buttons come four that show and hide the layers below the player,
 ## Place tiles
 
 1. Select tiles in the tileset palette, as you would to paint them.
-2. Click the map. The tiles go where the mouse is, and follow it until you release the button.
+2. Click the map. The middle of the tiles goes where the mouse is, and they follow it until you release the button.
 3. Save the project.
 
 What one click places is an object. Parallax mode has these tools:

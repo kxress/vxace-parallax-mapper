@@ -15,9 +15,9 @@
 // the editor is in Map mode. With the tool Paint the mode is off, and the map
 // view is the editor's own. It has the other tools, which the user picks in the
 // toolbar (toolbar.rs) or with a letter key:
-// - Place: a click places the brush with its top left tile centered on the
-//   mouse, or on the grid with Snap or Shift, not both; the sprite follows
-//   the mouse until the button is released
+// - Place: a click places the brush with its middle at the mouse, or as near
+//   as the grid allows with Snap or Shift, not both; the sprite follows the
+//   mouse until the button is released
 // - Select: a click selects the topmost sprite under the mouse and its
 //   group, and drags the selected sprites; a drag from where no sprite is
 //   draws a rectangle, and selects the sprites whose middle is inside it
@@ -1518,13 +1518,10 @@ impl Mapper {
         !view.is_null() && unsafe { palette::brush(view, self.active_tileset() != 0) }.is_some_and(|b| self.draws(&b))
     }
 
-    /// Where the brush under the mouse goes, if it shows.
-    unsafe fn ghost_at(&self) -> Option<(i32, i32)> {
-        if !mode() || tool() != Tool::Place || self.drag.is_some() || key_down(VK_CONTROL) || key_down(VK_MENU) {
-            return None;
-        }
-        let (x, y) = self.hover?;
-        Some(place_at(x, y, snaps(key_down(VK_SHIFT))))
+    /// The mouse in map pixels, if the brush shows under it.
+    unsafe fn ghost_point(&self) -> Option<(i32, i32)> {
+        let hidden = !mode() || tool() != Tool::Place || self.drag.is_some() || key_down(VK_CONTROL) || key_down(VK_MENU);
+        self.hover.filter(|_| !hidden)
     }
 
     /// Repaints where the brush under the mouse was and where it is now.
@@ -1532,8 +1529,11 @@ impl Mapper {
         unsafe {
             invalidate(self.ghost.as_ref().map(Sprite::rect));
             let view = VIEW.load(Relaxed) as *const u8;
-            if let (Some((x, y)), Some((w, h))) = (self.ghost_at(), palette::brush_size(view)) {
-                invalidate(Some((x, y, w as i32 * T, h as i32 * T)));
+            if let (Some(point), Some(size)) = (self.ghost_point(), palette::brush_size(view)) {
+                // The brush can be smaller than this, without its empty rows
+                // and columns, and then the grid can move it by a tile.
+                let (x, y) = place_at(point, size, false);
+                invalidate(Some((x - T, y - T, (size.0 as i32 + 2) * T, (size.1 as i32 + 2) * T)));
             }
         }
     }
@@ -1572,9 +1572,10 @@ impl Mapper {
         }
         let tileset = self.active_tileset();
         let view = VIEW.load(Relaxed) as *const u8;
-        if let Some((x, y)) = unsafe { self.ghost_at() } {
+        if let Some(point) = unsafe { self.ghost_point() } {
             let brush = unsafe { palette::brush(view, tileset != 0) };
             if let Some(b) = brush.filter(|b| self.draws(b)) {
+                let (x, y) = place_at(point, (b.width, b.height), snaps(unsafe { key_down(VK_SHIFT) }));
                 self.ghost = Some(Sprite { x, y, width: b.width, height: b.height, group: 0, tileset, tiles: b.tiles });
             }
         }
@@ -1760,7 +1761,7 @@ impl Mapper {
             MessageBeep(MB_ICONWARNING);
             return false;
         };
-        let (x, y) = place_at(point.0, point.1, snaps(keys.shift));
+        let (x, y) = place_at(point, (brush.width, brush.height), snaps(keys.shift));
         let sprite = Sprite { x, y, width: brush.width, height: brush.height, group: 0, tileset, tiles: brush.tiles };
         let rect = sprite.rect();
         self.record_objects();
@@ -2118,15 +2119,12 @@ fn in_area((x, y): (f64, f64), points: &[(i32, i32)], lasso: bool) -> bool {
     inside
 }
 
-/// The top left corner of a brush placed with the mouse at (`x`, `y`): its
-/// first tile centered on the mouse, or with `snap` the grid square under
-/// it.
-fn place_at(x: i32, y: i32, snap: bool) -> (i32, i32) {
-    if snap {
-        (x.div_euclid(T) * T, y.div_euclid(T) * T)
-    } else {
-        (x - T / 2, y - T / 2)
-    }
+/// The top left corner of a brush of `width` by `height` tiles placed with the
+/// mouse at (`x`, `y`): its middle is there, or with `snap` as near as the grid
+/// allows.
+fn place_at((x, y): (i32, i32), (width, height): (usize, usize), snap: bool) -> (i32, i32) {
+    let (left, top) = (x - width as i32 * T / 2, y - height as i32 * T / 2);
+    if snap { (round_to_tile(left), round_to_tile(top)) } else { (left, top) }
 }
 
 fn round_to_tile(v: i32) -> i32 {
@@ -2456,10 +2454,15 @@ mod tests {
     }
 
     #[test]
-    fn brush_goes_centered_on_the_mouse_or_on_the_grid_square() {
-        assert_eq!(place_at(40, 70, false), (24, 54));
-        assert_eq!(place_at(40, 70, true), (32, 64));
-        assert_eq!(place_at(-1, 0, true), (-32, 0));
+    fn the_brush_has_its_middle_at_the_mouse() {
+        assert_eq!((place_at((40, 70), (1, 1), false), place_at((40, 70), (3, 4), false)), ((24, 54), (-8, 6)));
+        // On the grid, one tile goes in the square under the mouse.
+        assert_eq!([(32, 64), (63, 95), (-1, 0)].map(|p| place_at(p, (1, 1), true)), [(32, 64), (32, 64), (-32, 0)]);
+        // Two go on the line nearest to it, and three around its square.
+        assert_eq!([79, 80, 111, 112].map(|x| place_at((x, 0), (2, 1), true).0), [32, 64, 64, 96]);
+        assert_eq!([64, 95].map(|x| place_at((x, 0), (3, 1), true).0), [32, 32]);
+        // The top of the map can cut half of it off.
+        assert_eq!(place_at((100, 0), (2, 6), true), (64, -96));
     }
 
     #[test]
