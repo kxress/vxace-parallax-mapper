@@ -23,21 +23,23 @@ const PAD: i32 = 6;
 const CONTROL: i32 = 26;
 const STRIP_H: i32 = CONTROL + 2 * PAD;
 /// The size of an image's small picture.
-const THUMB: (i32, i32) = (34, 20);
+const THUMB: (i32, i32) = (28, 20);
 /// A line between groups, with the space around it.
 const LINE_W: i32 = 13;
 /// The strip's controls, from the left, with their widths. None is a line.
 const STRIP: [Option<(Part, i32)>; 8] = [
-    Some((Part::Images, 164)),
+    Some((Part::Images, 184)),
     Some((Part::Add, 28)),
     None,
     Some((Part::Blend, 88)),
-    Some((Part::Opacity, 136)),
+    Some((Part::Opacity, 150)),
     None,
     Some((Part::Position, 42)),
     Some((Part::Move, 28)),
 ];
 const SPACE: i32 = 4;
+/// The end of the opacity bar, which has the number. The rest fills up.
+const NUMBER_W: i32 = 42;
 /// Without images the strip has one button and says what it is for.
 const ADD_W: i32 = 112;
 const ABOUT: &str = "Images to trace over. Not in the game.";
@@ -169,7 +171,7 @@ impl Layout {
 
 /// The opacity in percent that the bar at `area` has with the mouse at `x`.
 fn opacity_at((left, _, w, _): Area, x: i32) -> u8 {
-    let part = ((x - left) as f32 / (w - 1) as f32).clamp(0.0, 1.0);
+    let part = ((x - left) as f32 / (w - NUMBER_W - 1) as f32).clamp(0.0, 1.0);
     // In steps of 5, which are easy to find again.
     ((part * 20.0).round() as u8 * 5).clamp(*OPACITY.start(), *OPACITY.end())
 }
@@ -202,13 +204,15 @@ struct Image {
     image: Option<Arc<FogImage>>,
 }
 
-/// Draws the picture of `image` and its name, cut to fit in `area`.
+/// Draws the picture of `image` and its name, cut to fit in `area`. The kind of
+/// file is left out: the tooltip has it.
 fn named(c: &mut Canvas, image: &Image, (x, y, w, h): Area) {
     if let Some(picture) = &image.image {
         thumbnail(c, picture, (x, y + (h - THUMB.1) / 2, THUMB.0, THUMB.1));
     }
     let left = THUMB.0 + 9;
-    let name = ui::fit(&image.name, w - left, |t| c.text_width(t, Font::Normal));
+    let name = image.name.rsplit_once('.').map_or(&image.name[..], |n| n.0);
+    let name = ui::fit(name, w - left, |t| c.text_width(t, Font::Normal));
     c.text(x + left, y + h / 2, &name, Font::Normal, if image.image.is_some() { ui::TEXT } else { ui::TEXT_OFF });
 }
 
@@ -237,34 +241,38 @@ fn render(images: &[Image], look: &Look, hover: Option<Part>, pressed: Option<Pa
     for &(part, area) in l.parts.iter().rev() {
         let (x, y, w, h) = area;
         let over = hover == Some(part) && (pressed.is_none() || pressed == Some(part));
-        let down = over && pressed == Some(part) || look.open == Some(part);
+        let face = match () {
+            _ if look.open == Some(part) || (part == Part::Blend && pressed == Some(part)) => Face::Open,
+            _ if over && pressed == Some(part) => Face::Down,
+            _ if over => Face::Over,
+            _ => Face::Plain,
+        };
         let (icon_y, middle) = (y + (h - 16) / 2, y + h / 2);
         match part {
             Part::Blend => {
-                button(&mut c, area, over, pressed == Some(part));
+                button(&mut c, area, face);
                 c.text(x + 9, middle, look.blend.name(), Font::Normal, ui::TEXT);
                 icons::draw(&mut c, Icon::More, x + w - 20, icon_y, true);
             }
             Part::Opacity => {
-                button(&mut c, area, false, false);
-                c.round_rect(x as f32 + 1.0, y as f32 + 1.0, w as f32 - 2.0, h as f32 - 2.0, 2.0, 0xffffff, 0xffffff);
-                let filled = (w - 2) * look.opacity as i32 / 100;
-                c.round_rect(x as f32 + 1.0, y as f32 + 1.0, filled.max(4) as f32, h as f32 - 2.0, 2.0, 0xdcebfd, 0xaecff5);
-                if over {
-                    c.round_frame(x as f32, y as f32, w as f32, h as f32, 3.0, 0xdcb679);
+                button(&mut c, area, if over { Face::Over } else { Face::Plain });
+                let (left, top, wide, high) = (x as f32 + 1.0, y as f32 + 1.0, w as f32 - 2.0, h as f32 - 2.0);
+                c.round_rect(left, top, wide, high, 2.0, 0xffffff, 0xffffff);
+                let track = w - NUMBER_W;
+                let filled = (track - 1) * look.opacity as i32 / 100;
+                c.round_rect(left, top, filled.max(4) as f32, high, 2.0, 0xdcebfd, 0xaecff5);
+                // The edge would cross the word.
+                if filled > 14 + c.text_width("Opacity", Font::Normal) {
+                    c.fill(x + filled, y + 1, 1, h - 2, ui::EDGE);
                 }
-                let percent = format!("{}%", look.opacity);
-                let left = x + w - 9 - c.text_width(&percent, Font::Normal);
-                // The edge of the filled part leaves the words readable.
-                let on_text = x + filled > left - 3 || x + filled < x + 11 + c.text_width("Opacity", Font::Normal);
-                for (top, high) in if on_text { [(2, 3), (h - 5, 3)] } else { [(2, h - 4), (2, 0)] } {
-                    c.fill(x + filled, y + top, 1, high, ui::EDGE);
-                }
+                c.fill(x + track, y + 1, 1, h - 2, 0xc9d9ee);
                 c.text(x + 9, middle, "Opacity", Font::Normal, ui::TEXT);
+                let percent = format!("{}%", look.opacity);
+                let left = x + track + 1 + (NUMBER_W - 1 - c.text_width(&percent, Font::Normal)) / 2;
                 c.text(left, middle, &percent, Font::Normal, ui::TEXT);
             }
             Part::Images => {
-                button(&mut c, area, over, down);
+                button(&mut c, area, face);
                 if let Some(image) = look.selected.and_then(|i| images.get(i)) {
                     named(&mut c, image, (x + 4, y, w - 4 - 21, h));
                 }
@@ -281,24 +289,24 @@ fn render(images: &[Image], look: &Look, hover: Option<Part>, pressed: Option<Pa
             }
             Part::Remove(i) => {
                 if look.selected == Some(i) || over || hover == Some(Part::Image(i)) {
-                    flat(&mut c, area, over, down);
+                    flat(&mut c, area, face);
                     icons::draw(&mut c, Icon::Delete, x + 5, icon_y, true);
                 }
             }
             Part::Add if images.is_empty() => {
-                button(&mut c, area, over, down);
+                button(&mut c, area, face);
                 icons::draw(&mut c, Icon::AddPicture, x + 7, icon_y, true);
                 c.text(x + 29, middle, "Add image...", Font::Normal, ui::TEXT);
             }
             Part::Actual | Part::Cover => {
-                flat(&mut c, area, over, down);
+                flat(&mut c, area, face);
                 if let Some(&(_, icon, name)) = FITS.iter().find(|f| f.0 == part) {
                     icons::draw(&mut c, icon, x + 7, icon_y, true);
                     c.text(x + 31, middle, name, Font::Normal, ui::TEXT);
                 }
             }
             Part::Add | Part::Move | Part::Position | Part::Align(_) => {
-                flat(&mut c, area, over, down);
+                flat(&mut c, area, face);
                 let icon = match part {
                     Part::Add => Icon::AddPicture,
                     Part::Move => Icon::Move,
@@ -315,19 +323,30 @@ fn render(images: &[Image], look: &Look, hover: Option<Part>, pressed: Option<Pa
     c
 }
 
+/// How a button looks.
+#[derive(Clone, Copy, PartialEq)]
+enum Face {
+    Plain,
+    Over,
+    /// What it opens is open.
+    Open,
+    Down,
+}
+
 /// A button that has no frame until the mouse is on it, like the toolbar's.
-fn flat(c: &mut Canvas, area: Area, over: bool, down: bool) {
-    if over || down {
-        button(c, area, over, down);
+fn flat(c: &mut Canvas, area: Area, face: Face) {
+    if face != Face::Plain {
+        button(c, area, face);
     }
 }
 
-fn button(c: &mut Canvas, (x, y, w, h): Area, over: bool, down: bool) {
+fn button(c: &mut Canvas, (x, y, w, h): Area, face: Face) {
     let (x, y, w, h) = (x as f32, y as f32, w as f32, h as f32);
-    let (from, to, edge) = match (over, down) {
-        (_, true) => (0xf9a94a, 0xfdc57f, 0xb06f27),
-        (true, false) => (0xfff4dc, 0xffe3ab, 0xdcb679),
-        _ => (0xffffff, 0xe8f0fc, 0x9db9de),
+    let (from, to, edge) = match face {
+        Face::Plain => (0xffffff, 0xe8f0fc, 0x9db9de),
+        Face::Over => (0xfff4dc, 0xffe3ab, 0xdcb679),
+        Face::Open => (0xffe9c0, 0xffd694, 0xcf9f55),
+        Face::Down => (0xf9a94a, 0xfdc57f, 0xb06f27),
     };
     c.round_rect(x, y, w, h, 3.0, from, to);
     c.round_frame(x, y, w, h, 3.0, edge);
@@ -409,6 +428,7 @@ unsafe fn arrange(hwnd: HWND) {
     let name = selected.and_then(|i| images.get(i)).map(|i| i.0.clone()).unwrap_or_default();
     let tip = |part: Part| match part {
         Part::Images => format!("{name}\nChoose or remove an image"),
+        Part::Image(i) => images[i].0.clone(),
         // Without images the button has its name in it.
         Part::Add if !images.is_empty() => "Add image...".into(),
         Part::Blend => "Blend mode".into(),
@@ -624,8 +644,8 @@ mod tests {
 
     #[test]
     fn the_opacity_goes_from_end_to_end() {
-        let bar = (100, 0, 120, 22);
-        assert_eq!((opacity_at(bar, 0), opacity_at(bar, 160), opacity_at(bar, 400)), (*OPACITY.start(), 50, *OPACITY.end()));
+        let bar = (100, 0, 101 + NUMBER_W, 22);
+        assert_eq!((opacity_at(bar, 0), opacity_at(bar, 150), opacity_at(bar, 400)), (*OPACITY.start(), 50, *OPACITY.end()));
     }
 
     /// cargo test preview_panel -- --ignored
