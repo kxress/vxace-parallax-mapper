@@ -44,7 +44,7 @@ After the zoom buttons come four that show and hide the layers below the player,
 ## Place tiles
 
 1. Select tiles in the tileset palette, as you would to paint them.
-2. Click the map. The middle of the tiles goes where the mouse is, and they follow it until you release the button. The last button of the tools, a square of nine points, chooses another point of the tiles, such as a corner.
+2. Click the map. The center of the tiles goes where the mouse is, and they follow it until you release the button. The fifth tool button, a square of nine points, chooses another point of the tiles, such as a corner. The choice lasts until the editor closes.
 3. Save the project.
 
 What one click places is an object. Parallax mode has these tools:
