@@ -290,6 +290,11 @@ pub fn show(lower: bool, upper: bool) {
     redraw();
 }
 
+/// The images of the open map's fogs that move with it, without the mapper's.
+pub fn painted_layers() -> Vec<String> {
+    STATE.with(|state| state.try_borrow().map(|s| s.layers.iter().map(|l| l.fog.name.clone()).collect()).unwrap_or_default())
+}
+
 /// Has the next paint read the map's note, which changed.
 pub fn read_note_again() {
     STATE.with(|state| {

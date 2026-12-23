@@ -106,6 +106,22 @@ pub fn references(references: &mut [Reference], map: (i32, i32), (dx, dy): By) {
     }
 }
 
+/// What the user should know after a shift of a map of `size` cells: the fog
+/// images `painted` in an image editor did not move.
+pub fn notice(painted: &[String], (dx, dy): By, size: (i32, i32)) -> String {
+    // The editor says left and up as the rest of the way around.
+    let short = |by: i32, size: i32| if 2 * by > size { by - size } else { by };
+    let way = match (short(dx, size.0), short(dy, size.1)) {
+        (0, y) if y < 0 => format!("{} pixels up", -y * TILE as i32),
+        (0, y) => format!("{} pixels down", y * TILE as i32),
+        (x, _) if x < 0 => format!("{} pixels to the left", -x * TILE as i32),
+        (x, _) => format!("{} pixels to the right", x * TILE as i32),
+    };
+    format!("Shift Map moved the map, but not its fog images: {}.
+
+To line them up again, move them {way} in an image editor. Ctrl+Z takes the shift back.", painted.join(", "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,6 +172,13 @@ mod tests {
         assert_eq!(shifted(vec![sprite(40, 70, 0)], (-3, 0)), shifted(vec![sprite(40, 70, 0)], (7, 0)));
         // Over the top, it stays there when the map goes to the side.
         assert_eq!(shifted(vec![sprite(40, -30, 0)], (1, 0)), [(72, -30)]);
+    }
+
+    #[test]
+    fn says_which_way_the_images_have_to_go() {
+        let text = |by| notice(&["GroundBL".into(), "RoofsAL".into()], by, (75, 75));
+        assert!(text((0, 3)).contains("GroundBL, RoofsAL.") && text((0, 3)).contains("96 pixels down"));
+        assert!(text((0, 72)).contains("96 pixels up") && text((73, 0)).contains("64 pixels to the left") && text((2, 0)).contains("64 pixels to the right"));
     }
 
     #[test]

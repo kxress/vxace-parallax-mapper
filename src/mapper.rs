@@ -96,6 +96,8 @@ const WM_LAYOUT: u32 = WM_APP + 0x2b1;
 /// Asks it to turn the parallax mode on, which can ask the user something.
 /// That cannot happen while a hook handles the key for it.
 const WM_ENTER_MODE: u32 = WM_APP + 0x2b2;
+/// Asks it to show the notice, once the editor is done with what it does.
+const WM_NOTICE: u32 = WM_APP + 0x2b4;
 /// The editor's commands: Edit > Undo and Delete, Mode > Map, Shift Map, and
 /// the range of the Mode and Draw menus.
 const EDITOR_UNDO: usize = 57643;
@@ -1072,7 +1074,8 @@ pub fn after_eval(code: &[u8]) {
         }
         _ if code.starts_with(b"for event in ") => {
             if let Some((id, by)) = core::str::from_utf8(code).ok().and_then(shift::parse) {
-                with(|m| m.on_shift(id, by));
+                let painted = overlay::painted_layers();
+                with(|m| m.on_shift(id, by, &painted));
                 crate::toolbar::update();
             }
         }
@@ -1118,6 +1121,10 @@ unsafe fn on_view_message(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) ->
                 show_hidden_layers();
             }
             crate::toolbar::update();
+            Some(0)
+        }
+        WM_NOTICE => {
+            show_notice();
             Some(0)
         }
         WM_ENTER_MODE => {
@@ -2013,7 +2020,8 @@ impl Mapper {
 
     /// The editor moves map `id` by `by` cells with its tiles, events and start
     /// positions. What the mapper has on it goes along.
-    fn on_shift(&mut self, id: i32, by: By) {
+    /// The images `painted` of other fogs stay, and the user should know.
+    fn on_shift(&mut self, id: i32, by: By, painted: &[String]) {
         if id != self.map_id || by == (0, 0) {
             return;
         }
@@ -2031,6 +2039,10 @@ impl Mapper {
         });
         self.record(Change::Shift { by: (-by.0, -by.1), placed });
         self.save_references();
+        if !painted.is_empty() {
+            self.notice = Some(shift::notice(painted, by, (self.map_size.0 / T, self.map_size.1 / T)));
+            unsafe { PostMessageW(VIEW_HWND.load(Relaxed) as HWND, WM_NOTICE, 0, 0) };
+        }
         overlay::redraw();
     }
 
@@ -2405,6 +2417,11 @@ fn save_map(id: i32, list: &[Sprite], saved: Option<Saved>, marks: &mut Marks) -
 /// Draws the layers of map `id`, `size` cells large, to images, puts their
 /// fog blocks in the map's note, and saves the map and the sprites' file.
 fn save_images(id: i32, list: &[Sprite], tilesets: &mut Tilesets, size: (usize, usize), signature: &str, marks: &Marks) -> Result<(), String> {
+    // Without the sprites' file, images with these names are not the mapper's.
+    let taken = (0..LAYERS.len()).map(|l| format!("{FOGS}/{}.png", fog_name(id, l))).find(|path| Path::new(path).exists());
+    if let Some(path) = taken.filter(|_| !Path::new(&sprites::file(id)).exists()) {
+        return Err(format!("{path} is there already, and the mapper did not make it. Give it another name, and save again."));
+    }
     let split: Vec<_> = list.iter().map(|s| tilesets.get(s.tileset).split(&s.tiles)).collect();
     let order = draw_order(list);
     let mut layers = Vec::new();

@@ -35,7 +35,7 @@ This turns on Parallax mode:
 
 Its tools take the place of the editor's drawing tools. To paint on the grid again, go back to Map mode with its button or F5.
 
-OK adds the tag `<integrated parallax>` to the map's note. The mapper changes only maps with the tag, so leave it out of maps you made without the mapper. **Stop Using in This Map...**, in the **Parallax** menu, takes the tag out again.
+OK adds the tag `<integrated parallax>` to the map's note. The mapper changes only maps with the tag. A map can also have fog layers you painted in an image editor: the mapper never changes or deletes their images, and at the same depth its objects show over them. **Stop Using in This Map...**, in the **Parallax** menu, takes the tag out again.
 
 The **Parallax** menu lists every command with its key, and **How to Use...** has all of it on one page. In Parallax mode, the left end of the status bar shows key hints.
 
@@ -85,7 +85,7 @@ A rectangle or a lasso selects the objects whose middle is inside it. The middle
 
 A group is selected and moved as one. A rectangle or a lasso selects it when the middle of all its tiles together is inside. Grouping needs two or more objects that are not already all in one group, and takes them out of any group they were in. The game ignores groups.
 
-**Shift Map** (Ctrl+T) moves the objects and the reference images along with the map's tiles. What leaves the map at one side comes back at the other. An object on the edge isn't cut: it goes whole to the side where its center comes out, and a group goes as one. Fog images you painted in an image editor don't move.
+**Shift Map** (Ctrl+T) moves the objects and the reference images along with the map's tiles. What leaves the map at one side comes back at the other. An object on the edge isn't cut: it goes whole to the side where its center comes out, and a group goes as one. Fog images you painted in an image editor don't move, and a message says how far to move them.
 
 The objects of map 13 are kept in `Data/Parallax013.rvdata2`. When you save the project, the editor also writes `Graphics/Fogs/Parallax013_Below.png` and `Graphics/Fogs/Parallax013_Above.png`, and adds a fog block for each image at the end of the map note:
 
