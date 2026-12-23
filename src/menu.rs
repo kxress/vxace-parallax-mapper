@@ -1,6 +1,7 @@
 // Menus that look like the editor's own, which it draws itself. A menu runs
 // its own message loop until the user chooses something or leaves it. The
-// keyboard stays with the window that had it.
+// keyboard stays with the window that had it. One of them is not a list: it
+// is a square of nine points to choose one from.
 
 use crate::icons::{self, Icon};
 use crate::sys::*;
@@ -54,6 +55,12 @@ const MARK_FILL: [u32; 2] = [0xfbc875, 0xffe395];
 /// In a menu that is too tall for the screen, the strip with an arrow at each
 /// end that has more. The mouse on it scrolls.
 const SCROLL_H: i32 = 16;
+
+/// The square of nine points: the space around it, and the side of a cell.
+/// Lines one pixel wide are around and between the cells.
+const GRID_PAD: i32 = 6;
+const CELL: i32 = 26;
+const GRID: i32 = 2 * GRID_PAD + 3 * (CELL + 1) + 1;
 
 /// How often a menu checks whether the user went to another program, and
 /// scrolls.
@@ -112,6 +119,9 @@ struct Menu {
     full: i32,
     scroll: i32,
     bar: Option<Bar>,
+    /// For the square of nine points, the one that is chosen now. The entries
+    /// are the points, row by row.
+    grid: Option<usize>,
     /// The entry under the mouse, or that the arrow keys are on.
     hot: Option<usize>,
     /// Where the mouse was. Windows also says that it moves when it does not,
@@ -161,6 +171,9 @@ impl Menu {
     }
 
     fn entry_at(&self, x: i32, y: i32) -> Option<usize> {
+        if self.grid.is_some() {
+            return cell_at(x, y);
+        }
         let inside = (0..self.size.1).contains(&y) && self.arrow_at(x, y).is_none();
         inside.then(|| entry_at(&self.entries, self.size.0, x, y + self.scroll)).flatten()
     }
@@ -190,6 +203,12 @@ fn entry_at(entries: &[Entry], width: i32, x: i32, y: i32) -> Option<usize> {
         y < top
     })?;
     ((1..width - 1).contains(&x) && y >= TOP && entries[found].on).then_some(found)
+}
+
+/// The point of the square of nine whose cell is at (`x`, `y`).
+fn cell_at(x: i32, y: i32) -> Option<usize> {
+    let place = |v: i32| Some((v - GRID_PAD).div_euclid(CELL + 1)).filter(|cell| (0..3).contains(cell));
+    Some((place(y)? * 3 + place(x)?) as usize)
 }
 
 /// The next entry that can be chosen after `from`, or before it, with
@@ -257,6 +276,30 @@ fn render(entries: &[Entry], (width, height): (i32, i32), scroll: i32, more: [bo
     c
 }
 
+fn render_grid(chosen: usize, hot: Option<usize>) -> Canvas {
+    let mut c = Canvas::new(GRID, GRID);
+    c.fill(0, 0, GRID, GRID, BORDER);
+    c.gradient(1, 1, GRID - 2, GRID - 2, 0xffffff, 0xeef5ff);
+    c.fill(GRID_PAD, GRID_PAD, GRID - 2 * GRID_PAD, GRID - 2 * GRID_PAD, 0x9db9de);
+    for i in 0..9 {
+        let (x, y) = (GRID_PAD + 1 + i % 3 * (CELL + 1), GRID_PAD + 1 + i / 3 * (CELL + 1));
+        let (is_chosen, is_hot) = (chosen == i as usize, hot == Some(i as usize));
+        let (top, bottom) = match (is_chosen, is_hot) {
+            (true, _) => (0xffe9c0, 0xffd694),
+            (_, true) => (0xfff4dc, 0xffe3ab),
+            _ => (0xffffff, 0xf1f6fd),
+        };
+        c.gradient(x, y, CELL, CELL, top, bottom);
+        let middle = (x as f32 + CELL as f32 / 2.0, y as f32 + CELL as f32 / 2.0);
+        let (r, color) = if is_chosen { (4.5, 0x27578a) } else { (2.5, 0x9db9de) };
+        c.round_rect(middle.0 - r, middle.1 - r, 2.0 * r, 2.0 * r, r, color, color);
+        if is_chosen {
+            c.round_rect(middle.0 - 3.0, middle.1 - 3.0, 6.0, 6.0, 3.0, 0x6bceee, 0x3faae1);
+        }
+    }
+    c
+}
+
 fn highlight(c: &mut Canvas, y: i32, width: i32) {
     let (left, right) = (2, width - 3);
     for row in 0..ENTRY_H as usize {
@@ -288,11 +331,28 @@ fn mark(c: &mut Canvas, y: i32) {
 /// Opens a menu with its top left corner at the point `at` of the screen,
 /// and waits until it closes. `bar` is for a menu of the menu bar.
 pub unsafe fn open(owner: HWND, at: POINT, bar: Option<Bar>, entries: Vec<Entry>) -> End {
-    if is_open() || entries.is_empty() {
+    if entries.is_empty() {
         return End::Closed;
     }
     let measure = Canvas::new(1, 1);
-    let (width, full) = size(&entries, |t| measure.text_width(t, Font::Normal));
+    let size = size(&entries, |t| measure.text_width(t, Font::Normal));
+    run(owner, at, size, bar, entries, None)
+}
+
+/// Opens the square of nine points in the same way, where `chosen` is the one
+/// chosen now. Returns the one the user chooses, row by row from 0.
+pub unsafe fn pick_point(owner: HWND, at: POINT, chosen: usize) -> Option<usize> {
+    let entries = (0..9).map(|_| Entry::new(None, "", "", true, false)).collect();
+    match run(owner, at, (GRID, GRID), None, entries, Some(chosen)) {
+        End::Chosen(point) => Some(point),
+        _ => None,
+    }
+}
+
+unsafe fn run(owner: HWND, at: POINT, (width, full): (i32, i32), bar: Option<Bar>, entries: Vec<Entry>, grid: Option<usize>) -> End {
+    if is_open() {
+        return End::Closed;
+    }
     let mut monitor = MONITORINFO { size: core::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
     GetMonitorInfoW(MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST), &mut monitor);
     let work = monitor.work;
@@ -324,7 +384,7 @@ pub unsafe fn open(owner: HWND, at: POINT, bar: Option<Bar>, entries: Vec<Entry>
         return End::Closed;
     }
     let size = (width, height);
-    let menu = Menu { window, entries, size, full, scroll: 0, bar, hot: None, mouse: None, start: Some(mouse), front: GetForegroundWindow(), end: None };
+    let menu = Menu { window, entries, size, full, scroll: 0, bar, grid, hot: None, mouse: None, start: Some(mouse), front: GetForegroundWindow(), end: None };
     MENU.with(|m| *m.borrow_mut() = Some(menu));
     ShowWindow(window, SW_SHOWNA);
     SetCapture(window);
@@ -373,6 +433,17 @@ fn on_key(key: usize) {
             }
         };
         let middle = |r: &RECT| End::Other(POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 });
+        if let (Some(chosen), VK_LEFT | VK_UP | VK_RIGHT | VK_DOWN) = (m.grid, key) {
+            let at = m.hot.unwrap_or(chosen);
+            let to = match key {
+                VK_LEFT if at % 3 > 0 => at - 1,
+                VK_RIGHT if at % 3 < 2 => at + 1,
+                VK_UP if at > 2 => at - 3,
+                VK_DOWN if at < 6 => at + 3,
+                _ => at,
+            };
+            return set_hot(m, Some(to));
+        }
         match key {
             VK_UP => step(m, -1),
             VK_DOWN => step(m, 1),
@@ -398,7 +469,10 @@ unsafe fn handle(hwnd: HWND, msg: u32, lparam: isize) -> Option<isize> {
         WM_PAINT => {
             let mut ps: PAINTSTRUCT = core::mem::zeroed();
             let dc = BeginPaint(hwnd, &mut ps);
-            with(|m| render(&m.entries, m.size, m.scroll, [m.more(-1), m.more(1)], m.bar.as_ref().map_or(0, |b| b.item), m.hot).show(dc));
+            with(|m| match m.grid {
+                Some(chosen) => render_grid(chosen, m.hot).show(dc),
+                None => render(&m.entries, m.size, m.scroll, [m.more(-1), m.more(1)], m.bar.as_ref().map_or(0, |b| b.item), m.hot).show(dc),
+            });
             EndPaint(hwnd, &ps);
         }
         WM_ERASEBKGND => return Some(1),
@@ -485,11 +559,18 @@ mod tests {
     }
 
     #[test]
+    fn the_square_has_nine_points() {
+        let at = |col: i32, row: i32| cell_at(GRID_PAD + 1 + col * (CELL + 1) + CELL / 2, GRID_PAD + 1 + row * (CELL + 1) + CELL / 2);
+        assert_eq!([at(0, 0), at(2, 0), at(1, 1), at(0, 2), at(2, 2)], [Some(0), Some(2), Some(4), Some(6), Some(8)]);
+        assert_eq!((at(3, 0), at(0, -1), cell_at(1, 40)), (None, None, None));
+    }
+
+    #[test]
     fn a_tall_menu_scrolls_to_what_the_keys_are_on() {
         let entries: Vec<Entry> = (0..20).map(|_| Entry::new(None, "a", "", true, false)).collect();
         let full = size(&entries, |_| 0).1;
         let null = core::ptr::null_mut();
-        let mut m = Menu { window: null, entries, size: (100, 200), full, scroll: 0, bar: None, hot: None, mouse: None, start: None, front: null, end: None };
+        let mut m = Menu { window: null, entries, size: (100, 200), full, scroll: 0, bar: None, grid: None, hot: None, mouse: None, start: None, front: null, end: None };
         assert_eq!((m.more(-1), m.more(1), m.arrow_at(50, 195), m.entry_at(50, 195), m.entry_at(50, 10)), (false, true, Some(1), None, Some(0)));
         m.show(12);
         // The entry is whole, above the arrow.
@@ -509,6 +590,7 @@ mod tests {
         let e = entries();
         let measure = Canvas::new(1, 1);
         render(&e, size(&e, |t| measure.text_width(t, Font::Normal)), 0, [false; 2], 46, Some(3)).save("target/menu.png");
+        render_grid(4, Some(2)).save("target/menu_grid.png");
         let many: Vec<Entry> = (1..40).map(|i| Entry::new(None, &format!("{i:03}: Tileset"), "", true, i == 5)).collect();
         let (width, _) = size(&many, |t| measure.text_width(t, Font::Normal));
         render(&many, (width, 200), 50, [true, true], 0, Some(6)).save("target/menu_tall.png");

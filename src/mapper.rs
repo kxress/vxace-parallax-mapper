@@ -15,9 +15,10 @@
 // the editor is in Map mode. With the tool Paint the mode is off, and the map
 // view is the editor's own. It has the other tools, which the user picks in the
 // toolbar (toolbar.rs) or with a letter key:
-// - Place: a click places the brush with its middle at the mouse, or as near
+// - Place: a click places the brush with its anchor at the mouse, or as near
 //   as the grid allows with Snap or Shift, not both; the sprite follows the
-//   mouse until the button is released
+//   mouse until the button is released. The anchor is the middle of the brush
+//   until the user chooses another of its nine points.
 // - Select: a click selects the topmost sprite under the mouse and its
 //   group, and drags the selected sprites; a drag from where no sprite is
 //   draws a rectangle, and selects the sprites whose middle is inside it
@@ -133,6 +134,9 @@ static TOOL_BEFORE: AtomicUsize = AtomicUsize::new(0);
 static MODE_TOOL: AtomicUsize = AtomicUsize::new(1);
 /// Sprites go on the grid. Shift does the opposite while it is held.
 static SNAP: AtomicBool = AtomicBool::new(false);
+/// The point of the brush that goes at the mouse, of nine, row by row from the
+/// top left one. The middle, at first.
+static ANCHOR: AtomicUsize = AtomicUsize::new(4);
 /// The open map's note has the tag.
 static TAGGED: AtomicBool = AtomicBool::new(false);
 /// This DLL is sending the editor a command, not the user.
@@ -279,6 +283,8 @@ pub struct Status {
     pub tagged: bool,
     pub tool: Tool,
     pub snap: bool,
+    /// See ANCHOR.
+    pub anchor: usize,
     pub brush: Brush,
     pub selected: usize,
     /// How many groups the selected sprites are in, and whether they are one
@@ -329,6 +335,7 @@ impl Status {
 pub fn status() -> Status {
     let mut status = with(|m| m.status());
     (status.tool, status.snap, status.shown) = (tool(), SNAP.load(Relaxed), overlay::shown());
+    status.anchor = ANCHOR.load(Relaxed);
     status.blocked = overlay::SHOW_PASSAGE.load(Relaxed);
     status.tagged = TAGGED.load(Relaxed);
     let view = VIEW.load(Relaxed) as *const u8;
@@ -541,6 +548,11 @@ pub fn read_tilesets() {
 
 pub fn toggle_snap() {
     SNAP.fetch_xor(true, Relaxed);
+    with(|m| m.refresh_ghost());
+}
+
+pub fn set_anchor(point: usize) {
+    ANCHOR.store(point.min(8), Relaxed);
     with(|m| m.refresh_ghost());
 }
 
@@ -1532,7 +1544,7 @@ impl Mapper {
             if let (Some(point), Some(size)) = (self.ghost_point(), palette::brush_size(view)) {
                 // The brush can be smaller than this, without its empty rows
                 // and columns, and then the grid can move it by a tile.
-                let (x, y) = place_at(point, size, false);
+                let (x, y) = place_at(point, size, ANCHOR.load(Relaxed), false);
                 invalidate(Some((x - T, y - T, (size.0 as i32 + 2) * T, (size.1 as i32 + 2) * T)));
             }
         }
@@ -1575,7 +1587,7 @@ impl Mapper {
         if let Some(point) = unsafe { self.ghost_point() } {
             let brush = unsafe { palette::brush(view, tileset != 0) };
             if let Some(b) = brush.filter(|b| self.draws(b)) {
-                let (x, y) = place_at(point, (b.width, b.height), snaps(unsafe { key_down(VK_SHIFT) }));
+                let (x, y) = place_at(point, (b.width, b.height), ANCHOR.load(Relaxed), snaps(unsafe { key_down(VK_SHIFT) }));
                 self.ghost = Some(Sprite { x, y, width: b.width, height: b.height, group: 0, tileset, tiles: b.tiles });
             }
         }
@@ -1761,7 +1773,7 @@ impl Mapper {
             MessageBeep(MB_ICONWARNING);
             return false;
         };
-        let (x, y) = place_at(point, (brush.width, brush.height), snaps(keys.shift));
+        let (x, y) = place_at(point, (brush.width, brush.height), ANCHOR.load(Relaxed), snaps(keys.shift));
         let sprite = Sprite { x, y, width: brush.width, height: brush.height, group: 0, tileset, tiles: brush.tiles };
         let rect = sprite.rect();
         self.record_objects();
@@ -2120,10 +2132,12 @@ fn in_area((x, y): (f64, f64), points: &[(i32, i32)], lasso: bool) -> bool {
 }
 
 /// The top left corner of a brush of `width` by `height` tiles placed with the
-/// mouse at (`x`, `y`): its middle is there, or with `snap` as near as the grid
-/// allows.
-fn place_at((x, y): (i32, i32), (width, height): (usize, usize), snap: bool) -> (i32, i32) {
-    let (left, top) = (x - width as i32 * T / 2, y - height as i32 * T / 2);
+/// mouse at (`x`, `y`): its point `anchor` is there, or with `snap` as near as
+/// the grid allows. See ANCHOR.
+fn place_at((x, y): (i32, i32), (width, height): (usize, usize), anchor: usize, snap: bool) -> (i32, i32) {
+    // 0 is the start of a side, 1 its middle and 2 its end.
+    let (across, down) = (anchor as i32 % 3, anchor as i32 / 3);
+    let (left, top) = (x - width as i32 * T * across / 2, y - height as i32 * T * down / 2);
     if snap { (round_to_tile(left), round_to_tile(top)) } else { (left, top) }
 }
 
@@ -2454,15 +2468,19 @@ mod tests {
     }
 
     #[test]
-    fn the_brush_has_its_middle_at_the_mouse() {
-        assert_eq!((place_at((40, 70), (1, 1), false), place_at((40, 70), (3, 4), false)), ((24, 54), (-8, 6)));
+    fn the_brush_has_its_anchor_at_the_mouse() {
+        let middle = |point, size, snap| place_at(point, size, 4, snap);
+        assert_eq!((middle((40, 70), (1, 1), false), middle((40, 70), (3, 4), false)), ((24, 54), (-8, 6)));
         // On the grid, one tile goes in the square under the mouse.
-        assert_eq!([(32, 64), (63, 95), (-1, 0)].map(|p| place_at(p, (1, 1), true)), [(32, 64), (32, 64), (-32, 0)]);
+        assert_eq!([(32, 64), (63, 95), (-1, 0)].map(|p| middle(p, (1, 1), true)), [(32, 64), (32, 64), (-32, 0)]);
         // Two go on the line nearest to it, and three around its square.
-        assert_eq!([79, 80, 111, 112].map(|x| place_at((x, 0), (2, 1), true).0), [32, 64, 64, 96]);
-        assert_eq!([64, 95].map(|x| place_at((x, 0), (3, 1), true).0), [32, 32]);
-        // The top of the map can cut half of it off.
-        assert_eq!(place_at((100, 0), (2, 6), true), (64, -96));
+        assert_eq!([79, 80, 111, 112].map(|x| middle((x, 0), (2, 1), true).0), [32, 64, 64, 96]);
+        assert_eq!([64, 95].map(|x| middle((x, 0), (3, 1), true).0), [32, 32]);
+        // The nine points of two by three tiles.
+        let points: Vec<_> = (0..9).map(|anchor| place_at((100, 200), (2, 3), anchor, false)).collect();
+        assert_eq!(points, [(100, 200), (68, 200), (36, 200), (100, 152), (68, 152), (36, 152), (100, 104), (68, 104), (36, 104)]);
+        // A corner goes to the nearest corner of the grid.
+        assert_eq!((place_at((47, 80), (2, 3), 0, true), place_at((100, 200), (2, 3), 8, true)), ((32, 96), (32, 96)));
     }
 
     #[test]

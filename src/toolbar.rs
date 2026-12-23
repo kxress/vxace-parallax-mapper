@@ -80,9 +80,15 @@ impl Strip {
             Strip::Mode => vec![Command::Mode],
             Strip::View => vec![Command::Below, Command::Above, Command::Blocked, Command::Reference, Command::ReferencePanel],
             Strip::Tools => {
-                // One button groups or ungroups, whichever the selection
-                // allows.
-                let last = if s.groups > 0 && !s.can_group() { Command::Ungroup } else { Command::Group };
+                let last = match s.tool {
+                    // Each click makes one object, so there is nothing to
+                    // group.
+                    Tool::Place => Command::Anchor,
+                    // One button groups or ungroups, whichever the selection
+                    // allows.
+                    _ if s.groups > 0 && !s.can_group() => Command::Ungroup,
+                    _ => Command::Group,
+                };
                 vec![Command::Tool(Tool::Place), Command::Tool(Tool::Select), Command::Tool(Tool::Lasso), Command::Snap, last]
             }
         }
@@ -136,6 +142,14 @@ fn render(strip: Strip, height: i32, s: &Status, hover: Option<Command>, pressed
             frame(&mut c, x, w, 0.0);
         } else if over {
             frame(&mut c, x, w, HOVER_WHITE);
+        }
+        if command == Command::Anchor {
+            icons::draw_anchor(&mut c, s.anchor, x + ICON_PAD, ICON_PAD, on);
+            // A corner that says that it opens something.
+            for row in 0..4 {
+                c.fill(x + w - 3 - row, BUTTON_H - 6 + row, row + 1, 1, 0x1e395b);
+            }
+            continue;
         }
         let icon = command.info().icon.unwrap_or(Icon::More);
         icons::draw(&mut c, icon, x + if w == ARROW_W { 0 } else { ICON_PAD }, ICON_PAD, on);
@@ -351,6 +365,11 @@ unsafe fn handle(hwnd: HWND, msg: u32, lparam: isize) -> Option<isize> {
                     open_reference_panel();
                 }
             }
+            Some(Command::Anchor) => {
+                if Command::Anchor.enabled(&mapper::status()) {
+                    choose_anchor();
+                }
+            }
             Some(command) => {
                 SetCapture(hwnd);
                 set(&HOVER, Some(command));
@@ -371,6 +390,27 @@ unsafe fn handle(hwnd: HWND, msg: u32, lparam: isize) -> Option<isize> {
         _ => return None,
     }
     Some(0)
+}
+
+/// Opens the square of nine points under its button.
+pub unsafe fn choose_anchor() {
+    let window = Strip::Tools.window();
+    let s = mapper::status();
+    let Some((_, x, _)) = Strip::Tools.buttons(&s).into_iter().find(|b| b.0 == Command::Anchor) else { return };
+    let mut corner = POINT { x, y: BUTTON_H };
+    ClientToScreen(window, &mut corner);
+    PRESSED.set(Some(Command::Anchor));
+    HOVER.set(Some(Command::Anchor));
+    InvalidateRect(window, core::ptr::null(), 0);
+    let chosen = crate::menu::pick_point(window, corner, s.anchor);
+    PRESSED.set(None);
+    HOVER.set(None);
+    InvalidateRect(window, core::ptr::null(), 0);
+    if let Some(point) = chosen {
+        mapper::set_anchor(point);
+    }
+    mapper::focus_view();
+    update();
 }
 
 /// Opens the panel for the reference images under their button.
@@ -408,6 +448,7 @@ mod tests {
     fn the_last_tool_button_does_what_the_selection_allows() {
         let last = |s: Status| Strip::Tools.commands(&s).pop();
         assert_eq!(last(selecting()), Some(Command::Group));
+        assert_eq!(last(Status { tool: Tool::Place, ..selecting() }), Some(Command::Anchor));
         assert_eq!(last(Status { groups: 1, whole_group: true, ..selecting() }), Some(Command::Ungroup));
         // A group and another object can still become one group.
         assert_eq!(last(Status { groups: 1, selected: 3, ..selecting() }), Some(Command::Group));

@@ -12,6 +12,8 @@ pub enum Command {
     Mode,
     Tool(Tool),
     Snap,
+    /// Chooses which point of the tiles goes at the mouse.
+    Anchor,
     Group,
     Ungroup,
     SelectAll,
@@ -41,12 +43,13 @@ const fn info(command: Command, icon: Option<Icon>, name: &'static str, key: &'s
     Info { command, icon, name, key, about }
 }
 
-pub const COMMANDS: [Info; 16] = [
+pub const COMMANDS: [Info; 17] = [
     info(Command::Mode, Some(Icon::Mode), "Parallax Mode", "F8", "Put tiles anywhere on the map, off the grid, and have them block the player."),
     info(Command::Tool(Tool::Place), Some(Icon::Place), "Place", "P", "Puts the tiles selected in the palette anywhere on the map, as one object."),
     info(Command::Tool(Tool::Select), Some(Icon::Select), "Select", "S", "Click an object to select it and drag to move it.\nDrag from empty ground for a rectangle."),
     info(Command::Tool(Tool::Lasso), Some(Icon::Lasso), "Lasso", "L", "Draw a line around the objects to select. Alt+drag does it with any tool."),
     info(Command::Snap, Some(Icon::Snap), "Snap to Grid", "G", "What you place or move lines up with the map's grid.\nHold Shift to do the opposite."),
+    info(Command::Anchor, Some(Icon::Anchor), "Anchor...", "", "The point of the object that goes at the mouse when you place it."),
     info(Command::Group, Some(Icon::Group), "Group", "Ctrl+G", "Joins the selected objects, so that they are selected and moved together."),
     info(Command::Ungroup, Some(Icon::Ungroup), "Ungroup", "Ctrl+Shift+G", "Makes the selected group separate objects again."),
     info(Command::SelectAll, None, "Select All", "Ctrl+A", ""),
@@ -95,6 +98,12 @@ impl Command {
             Command::Mode => mapper::enter_mode(),
             Command::Tool(tool) => mapper::set_tool(tool),
             Command::Snap => mapper::toggle_snap(),
+            Command::Anchor => {
+                // The button is there with this tool only.
+                mapper::set_tool(Tool::Place);
+                toolbar::update();
+                return toolbar::choose_anchor();
+            }
             Command::Group => mapper::group(true),
             Command::Ungroup => mapper::group(false),
             Command::SelectAll => mapper::select_all(),

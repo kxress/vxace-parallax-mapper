@@ -31,6 +31,8 @@ pub enum Icon {
     AlignTop,
     AlignMiddle,
     AlignBottom,
+    /// The square of nine points. See draw_anchor.
+    Anchor,
     /// The small arrow of a button that opens something.
     More,
     /// The editor's Map mode.
@@ -39,11 +41,11 @@ pub enum Icon {
     Delete,
 }
 
-const ALL: [Icon; 26] = {
+const ALL: [Icon; 27] = {
     use Icon::*;
     [
         Mode, Place, Select, Lasso, Snap, Group, Ungroup, Done, Below, Above, Blocked, Picture, AddPicture, Cover, Actual, Move, AlignLeft, AlignCenter,
-        AlignRight, AlignTop, AlignMiddle, AlignBottom, More, Map, Redo, Delete,
+        AlignRight, AlignTop, AlignMiddle, AlignBottom, Anchor, More, Map, Redo, Delete,
     ]
 };
 
@@ -169,6 +171,23 @@ pub fn draw(canvas: &mut Canvas, icon: Icon, x: i32, y: i32, on: bool) {
     for (i, &pixel) in image(icon).iter().enumerate() {
         let alpha = (pixel >> 24) as f32 / 255.0 * if on { 1.0 } else { 0.5 };
         canvas.blend(x + (i % SIZE) as i32, y + (i / SIZE) as i32, pixel & 0xff_ffff, alpha);
+    }
+}
+
+/// Draws the square of nine points with the point `chosen` lit.
+pub fn draw_anchor(canvas: &mut Canvas, chosen: usize, x: i32, y: i32, on: bool) {
+    let strength = if on { 1.0 } else { 0.5 };
+    for i in 0..9 {
+        let (left, top) = (x + 1 + i % 3 * 5, y + 1 + i / 3 * 5);
+        let (edge, inside) = if chosen == i as usize { (0x8a4c10, 0xffb84a) } else { (mix(0x9389b4, 0x5c567c, i as f32 / 8.0), 0xffffff) };
+        for (px, py) in (0..16).map(|p| (p % 4, p / 4)) {
+            let corner = (px == 0 || px == 3) || (py == 0 || py == 3);
+            canvas.blend(left + px, top + py, if corner { edge } else { inside }, strength);
+        }
+    }
+    for i in 1..15 {
+        canvas.blend(x + 1 + i, y + 15, SHADOW & 0xff_ffff, 0.26 * strength);
+        canvas.blend(x + 15, y + 1 + i, SHADOW & 0xff_ffff, if i < 14 { 0.26 * strength } else { 0.0 });
     }
 }
 

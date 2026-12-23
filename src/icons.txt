@@ -394,6 +394,24 @@ AlignBottom
 .NNNNNNNNNNNNNN.
 ................
 
+Anchor
+................
+.PPPP.PPPP.PPPP.
+.PWWP.PWWP.PWWP.
+.PWWP.PWWP.PWWP.
+.PPPP.PPPP.PPPP.
+................
+.PPPP.OOOO.PPPP.
+.PWWP.OooO.PWWP.
+.PWWP.OooO.PWWP.
+.PPPP.OOOO.PPPP.
+................
+.PPPP.PPPP.PPPP.
+.PWWP.PWWP.PWWP.
+.PWWP.PWWP.PWWP.
+.PPPP.PPPP.PPPP.
+................
+
 More
 ................
 ................
