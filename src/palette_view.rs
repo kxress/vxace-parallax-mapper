@@ -8,15 +8,17 @@
 //   has an orange frame then.
 // - While the Place tool is on, autotiles are dark, as they only go on the
 //   grid.
+// - After the regions, one that keeps a cell open, see regions.rs.
 
 use crate::fog_image::Pixels;
 use crate::mapper::{self, Tool};
 use crate::palette::{self, LeftOut};
 use crate::patch;
+use crate::regions::OPEN;
 use crate::sys::*;
 use crate::tileset::TILE;
 use crate::icons::{self, Icon};
-use crate::ui::{add_tips, mix, register, Canvas};
+use crate::ui::{add_tips, mix, move_tips, register, Canvas};
 use std::cell::RefCell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
@@ -24,6 +26,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 const TABS_CLASS: &str = "TilePalTab";
 const CLASS_NAME: &str = "VxAceParallaxMapperTilesets";
 const TIP: &str = "Tiles from another tileset\nFor new objects only. The map keeps its own tileset.";
+const OPEN_TIP: &str = "Never blocked\nObjects over the cell don't block the player. Any other region takes it back.";
 const T: i32 = TILE as i32;
 
 // The button, in the tab row's client area. The tabs end at x 252 and the
@@ -64,6 +67,8 @@ static END_PAINT: AtomicUsize = AtomicUsize::new(0);
 /// The button's window.
 static BUTTON: AtomicUsize = AtomicUsize::new(0);
 static BUTTON_HOVER: AtomicBool = AtomicBool::new(false);
+/// The tooltip of the region that keeps a cell open.
+static TIPS: AtomicUsize = AtomicUsize::new(0);
 
 type BeginPaintFn = unsafe extern "system" fn(HWND, *mut PAINTSTRUCT) -> HDC;
 type EndPaintFn = unsafe extern "system" fn(HWND, *const PAINTSTRUCT) -> BOOL;
@@ -120,7 +125,23 @@ pub unsafe fn attach(view: *const u8) {
     }
     ORIG_PROC.store(previous as u32 as usize, Relaxed);
     WINDOW.store(hwnd as usize, Relaxed);
+    TIPS.store(add_tips(hwnd, &[(RECT::default(), OPEN_TIP)]) as usize, Relaxed);
     add_button(hwnd);
+}
+
+/// True while the palette has the region that keeps a cell open.
+unsafe fn has_open(palette: *const u8) -> bool {
+    mapper::tagged() && palette::shows_regions(palette)
+}
+
+/// Selects no region in place of the one that keeps a cell open, in a map that
+/// does not have it.
+pub unsafe fn drop_open() {
+    let palette = PALETTE.load(Relaxed) as *const u8;
+    if !palette.is_null() && !mapper::tagged() && palette::shows_regions(palette) && palette::region(palette) == OPEN {
+        palette::select_region(palette, 0, (0, 0));
+    }
+    redraw();
 }
 
 unsafe fn add_button(palette: HWND) {
@@ -203,6 +224,11 @@ unsafe fn before(hwnd: HWND, palette: *const u8, msg: u32, lparam: isize) -> boo
             drag_over(hwnd, palette, lparam);
             true
         }
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if has_open(palette) && tile_at(hwnd, lparam) == palette::OPEN_TILE => {
+            palette::select_region(palette, OPEN, palette::OPEN_TILE);
+            InvalidateRect(hwnd, core::ptr::null(), 0);
+            true
+        }
         WM_MOUSEMOVE => drag_over(hwnd, palette, lparam),
         WM_RBUTTONUP => {
             let dragged = with(|s| s.drag.take()).is_some();
@@ -220,6 +246,10 @@ unsafe fn before(hwnd: HWND, palette: *const u8, msg: u32, lparam: isize) -> boo
 }
 
 unsafe fn after(hwnd: HWND, palette: *const u8, msg: u32) {
+    if msg == WM_PAINT {
+        let area = if has_open(palette) { tile_rect(hwnd, palette::OPEN_TILE) } else { RECT::default() };
+        move_tips(TIPS.load(Relaxed) as HWND, hwnd, &[(area, "")]);
+    }
     if [WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_MOUSEMOVE].contains(&msg) {
         forget_replaced(hwnd, palette);
         crate::toolbar::update();
@@ -248,7 +278,7 @@ unsafe fn buffer(hwnd: HWND, screen: HDC) -> Option<HDC> {
     let palette = PALETTE.load(Relaxed) as *const u8;
     let other = mapper::other_tileset() && palette::size(palette).is_some();
     with(|s| {
-        if s.buffer.is_some() || (s.out.shown(palette).is_empty() && !other && dark_rows(palette) == 0) {
+        if s.buffer.is_some() || (s.out.shown(palette).is_empty() && !other && dark_rows(palette) == 0 && !has_open(palette)) {
             return None;
         }
         let mut client = RECT::default();
@@ -286,6 +316,9 @@ unsafe fn show_buffer(hwnd: HWND, screen: HDC) {
         shade(buffer.dc, buffer.size.0.min(8 * T), dark.min(buffer.size.1));
     }
     mark(hwnd, buffer.dc, &tiles, selection);
+    if has_open(palette) {
+        draw_open(buffer.dc, tile_rect(hwnd, palette::OPEN_TILE), palette::region(palette) == OPEN);
+    }
     // Windows clips this to the part of the window being painted.
     BitBlt(screen, 0, 0, buffer.size.0, buffer.size.1, buffer.dc, 0, 0, SRCCOPY);
     SelectObject(buffer.dc, buffer.old);
@@ -310,6 +343,31 @@ unsafe fn shade(dc: HDC, width: i32, height: i32) {
         *(bits as *mut u32) = SHADE;
         let old = SelectObject(source, bitmap);
         GdiAlphaBlend(dc, 0, 0, width, height, source, 0, 0, 1, 1, BLEND);
+        SelectObject(source, old);
+    }
+    DeleteObject(bitmap);
+    DeleteDC(source);
+}
+
+/// Draws the region that keeps a cell open at `at`, with the selection's frame
+/// when it is selected.
+unsafe fn draw_open(dc: HDC, at: RECT, selected: bool) {
+    let source = CreateCompatibleDC(dc);
+    let mut bits = core::ptr::null_mut();
+    let header = BITMAPINFOHEADER::top_down(T, T);
+    let bitmap = CreateDIBSection(dc, &header, DIB_RGB_COLORS, &mut bits, core::ptr::null_mut(), 0);
+    if !bitmap.is_null() && !bits.is_null() {
+        let pixels = core::slice::from_raw_parts_mut(bits as *mut u32, TILE * TILE);
+        pixels.copy_from_slice(&crate::overlay::open_image().at_zoom(0).data);
+        for (i, pixel) in pixels.iter_mut().enumerate().filter(|_| selected) {
+            let (x, y) = (i as i32 % T, i as i32 / T);
+            let from_edge = x.min(y).min(T - 1 - x).min(T - 1 - y);
+            if from_edge < FRAME {
+                *pixel = if from_edge == 0 || from_edge == FRAME - 1 { 0xff00_0000 } else { 0xffff_ffff };
+            }
+        }
+        let old = SelectObject(source, bitmap);
+        GdiAlphaBlend(dc, at.left, at.top, T, T, source, 0, 0, T, T, BLEND);
         SelectObject(source, old);
     }
     DeleteObject(bitmap);

@@ -26,6 +26,8 @@ The palette keeps the tiles the next click paints, its brush:
 | `+0x17489c` | nonzero in region mode |
 | `+0x8c + layer * 0x7a120 + row * 0x3e8 + col * 2` | brush tile ID, u16, for map layers 0 to 2; 0xffff leaves that layer as it is |
 
+In region mode the first tile of the brush in layer 0 is the region, and the selection is where it is in the palette, which has regions 0 to 63 in 8 rows of 8. The drawing tools write any number there to the high byte of the map's layer 3, and the map view draws nothing for 64 and up. The DLL adds one tile after 63, for region 64. It marks a cell that objects never block. The map's file keeps no region for that cell, and `Data/ParallaxNNN.rvdata2` lists it.
+
 Selecting tiles in the palette fills the brush (tabs B to E put the tile in layer 2 and 0xffff in layers 0 and 1). Switching tabs changes neither the selection nor the brush. The DLL leaves a tile out of the selection by writing 0xffff to all three of its brush layers. The editor's drawing tools also skip such tiles. A right click on the map copies that map tile's three layers into the brush. The function that fills it from the palette is 0x4fb250 (`original`: 0x4d1a30).
 
 ## Mouse to map

@@ -121,9 +121,12 @@ pub unsafe extern "C" fn RGSSInitialize3(_module: HMODULE) -> usize {
 #[no_mangle]
 pub unsafe extern "C" fn RGSSEval(code: *const c_char) -> i32 {
     ruby::init(orig_module());
-    let result = ruby::eval_raw(code);
-    if !code.is_null() {
-        let _ = catch_unwind(AssertUnwindSafe(|| mapper::after_eval(CStr::from_ptr(code).to_bytes())));
+    if code.is_null() {
+        return ruby::eval_raw(code);
     }
+    let text = CStr::from_ptr(code).to_bytes();
+    let before = catch_unwind(AssertUnwindSafe(|| mapper::before_eval(text))).unwrap_or_default();
+    let result = ruby::eval_raw(code);
+    let _ = catch_unwind(AssertUnwindSafe(|| mapper::after_eval(text, before)));
     result
 }

@@ -2,6 +2,11 @@
 // region goes back when a cell is free again. Regions change only when the
 // project is saved, so moving sprites around never touches them in between.
 //
+// The user can keep a cell open: OPEN, a region that only the mapper knows,
+// is painted like the others, and sprites never block a cell that has it. The
+// map in memory has it, so the editor's tools and undo work with it. The map's
+// file has no region there, and the mapper's file has the cells.
+//
 // What the user paints is never lost. Paint over a blocked cell does not
 // unblock it, but it becomes the region that goes back later. BLOCK that the
 // user painted stays, with or without sprites.
@@ -10,6 +15,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// BLOCK in Neon Black's CP Terrain Tags script.
 pub const BLOCK: i32 = 19;
+
+/// The region of the cells that stay open. The editor's go to 63.
+pub const OPEN: i32 = 64;
 
 /// Column and row on the map.
 pub type Cell = [usize; 2];
@@ -24,6 +32,9 @@ pub fn update(marks: &mut Marks, blocked: &BTreeSet<Cell>, region: impl Fn(Cell)
     let mut changes = Vec::new();
     for &cell in blocked {
         match region(cell) {
+            Some(OPEN) => {
+                marks.remove(&cell);
+            }
             Some(BLOCK) => {
                 marks.entry(cell).or_insert(BLOCK);
             }
@@ -70,6 +81,11 @@ mod tests {
             let changes = update(&mut self.marks, &cells.iter().copied().collect(), |c| regions.get(&c).copied());
             self.regions.extend(changes);
             (self.regions[&TREE], self.regions[&OTHER])
+        }
+
+        /// The cells that the mapper has a region to put back in.
+        fn marked(&self) -> Vec<Cell> {
+            self.marks.keys().copied().collect()
         }
 
         fn paint(&mut self, cell: Cell, region: i32) {
@@ -126,5 +142,20 @@ mod tests {
         m.paint(TREE, 2);
         assert_eq!(m.save(&[TREE]), (BLOCK, 3));
         assert_eq!(m.save(&[]), (2, 3));
+    }
+
+    #[test]
+    fn a_cell_that_the_user_keeps_open_is_never_blocked() {
+        let mut map = Map::new();
+        assert_eq!(map.save(&[TREE, OTHER]), (BLOCK, BLOCK));
+        map.paint(TREE, OPEN);
+        assert_eq!((map.save(&[TREE, OTHER]), map.marked()), ((OPEN, BLOCK), vec![OTHER]));
+        assert_eq!(map.save(&[TREE, OTHER]), (OPEN, BLOCK));
+        // It stays so without the sprite, and without a region again the cell
+        // is blocked like any other.
+        assert_eq!(map.save(&[OTHER]), (OPEN, BLOCK));
+        map.paint(TREE, 0);
+        assert_eq!(map.save(&[TREE, OTHER]), (BLOCK, BLOCK));
+        assert_eq!(map.save(&[]), (0, 3));
     }
 }

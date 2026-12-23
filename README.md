@@ -133,6 +133,8 @@ The images only show the tiles. In a map with the tag, each save also gives regi
 
 When a cell is free again, the next save gives it back the region you painted there, which `Data/Parallax013.rvdata2` keeps. That includes a region you paint over the mapper's 19: the next save sets 19 again, and your region comes back when the cell is free. Region 19 that you painted by hand stays.
 
+To let the player through where an object blocks, paint the cell in Region mode with the white tile with a blue ring, after region 63. The mapper never gives that cell region 19. Painting the gray tile, which erases regions, or any other region over it takes this back, and objects can block the cell again. The map's file has no region for the cell; `Data/Parallax013.rvdata2` lists it. Only maps with the tag have this tile.
+
 In a map without the tag, the mapper never changes a region.
 
 A placed tile blocks the cell its center is in, by its passage in the tileset:

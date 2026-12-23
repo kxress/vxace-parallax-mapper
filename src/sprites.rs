@@ -13,16 +13,18 @@
 // layer 0 to 2 tile IDs of each tile, row by row. The signature tells
 // whether the tileset changed since the save, see `signature`. `regions`
 // has the map cells that the mapper gave the blocking region, each with the
-// region the user painted there, see regions.rs. It can be nil.
+// region the user painted there, see regions.rs. It can be nil. `open` has
+// the cells that the user keeps open, as [[4, 7]], and is not there without
+// one.
 //
 // Version 6 files have no `tileset`. Files of versions 3 to 5 have tables for a game script in place of
 // `regions`. Version 2 files have no groups. Version 1 files also had a
 // `layer` for each sprite, which is now read from the tileset's flags.
 
 use crate::passage::is_blocked;
-use crate::regions::Marks;
+use crate::regions::{Cell, Marks};
 use crate::tileset::{is_star, placeable, Info, Tile, TILE};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 const VERSION: i32 = 7;
 /// Counts the ways in which a save has put the fogs in a map's note, so that
@@ -78,6 +80,8 @@ pub struct MapSprites {
     pub marks: Marks,
     /// `marks` as they are in the map's file.
     pub saved_marks: Marks,
+    /// The cells the user keeps open, as they are in the map's file.
+    pub open: BTreeSet<Cell>,
     /// Why the map's file could not be read. Changes are refused then, so
     /// that a save cannot replace the file with only the new sprites.
     pub error: Option<String>,
@@ -138,7 +142,7 @@ pub fn signature(sprites: &[Sprite], tilesets: &HashMap<u32, Info>) -> String {
 /// signature, the sprites and the marks as text, or "!" and the error.
 pub fn load_expr(map_id: i32) -> String {
     format!(
-        "begin; f = '{}'; if File.exist?(f); d = load_data(f); d['signature'].to_s + '/' + d['sprites'].map {{ |s| ([s['x'], s['y'], s['width'], s['height'], s['group'].to_i, s['tileset'].to_i] + s['tiles'].flatten).join(',') }}.join(';') + '/' + (d['regions'] || {{}}).map {{ |c, r| (c + [r]).join(',') }}.join(';'); else; ''; end; rescue Exception => e; '!' + e.message.to_s; end",
+        "begin; f = '{}'; if File.exist?(f); d = load_data(f); d['signature'].to_s + '/' + d['sprites'].map {{ |s| ([s['x'], s['y'], s['width'], s['height'], s['group'].to_i, s['tileset'].to_i] + s['tiles'].flatten).join(',') }}.join(';') + '/' + (d['regions'] || {{}}).map {{ |c, r| (c + [r]).join(',') }}.join(';') + '/' + (d['open'] || []).map {{ |c| c.join(',') }}.join(';'); else; ''; end; rescue Exception => e; '!' + e.message.to_s; end",
         file(map_id)
     )
 }
@@ -146,7 +150,8 @@ pub fn load_expr(map_id: i32) -> String {
 /// Reads the text of `load_expr`: the signature, a slash, then each sprite
 /// as its x, y, width, height, group, tileset and tile IDs, separated by commas, with
 /// sprites separated by semicolons. After another slash comes each marked
-/// cell with the region painted there. Empty when there is no file.
+/// cell with the region painted there, and after one more each cell that stays
+/// open. Empty when there is no file.
 pub fn parse(text: &str) -> Result<MapSprites, String> {
     if let Some(error) = text.strip_prefix('!') {
         return Err(error.to_string());
@@ -156,6 +161,12 @@ pub fn parse(text: &str) -> Result<MapSprites, String> {
     }
     let (signature, rest) = text.split_once('/').ok_or("no signature")?;
     let (list, cells) = rest.split_once('/').unwrap_or((rest, ""));
+    let (cells, kept_open) = cells.split_once('/').unwrap_or((cells, ""));
+    let mut open = BTreeSet::new();
+    for cell in kept_open.split(';').filter(|c| !c.is_empty()) {
+        let numbers: Vec<usize> = cell.split(',').map(|n| n.parse()).collect::<Result<_, _>>().map_err(|e| format!("{cell:?}: {e}"))?;
+        open.insert(<[usize; 2]>::try_from(numbers).map_err(|_| format!("{cell:?}: not a cell"))?);
+    }
     let mut marks = Marks::new();
     for cell in cells.split(';').filter(|c| !c.is_empty()) {
         let numbers: Vec<i32> = cell.split(',').map(|n| n.parse()).collect::<Result<_, _>>().map_err(|e| format!("{cell:?}: {e}"))?;
@@ -178,12 +189,12 @@ pub fn parse(text: &str) -> Result<MapSprites, String> {
             Ok(Sprite { x: *x, y: *y, width, height, group: *group as u32, tileset: *tileset as u32, tiles })
         })
         .collect::<Result<_, _>>()?;
-    Ok(MapSprites { sprites, signature: Some(signature.to_string()), saved_marks: marks.clone(), marks, ..Default::default() })
+    Ok(MapSprites { sprites, signature: Some(signature.to_string()), saved_marks: marks.clone(), marks, open, ..Default::default() })
 }
 
-/// Ruby code that saves `sprites` as map `map_id`'s file, with `signature`
-/// and `marks`.
-pub fn save_code(map_id: i32, sprites: &[Sprite], signature: &str, marks: &Marks) -> String {
+/// Ruby code that saves `sprites` as map `map_id`'s file, with `signature`,
+/// `marks` and the cells `open`.
+pub fn save_code(map_id: i32, sprites: &[Sprite], signature: &str, marks: &Marks, open: &BTreeSet<Cell>) -> String {
     let sprites: Vec<String> = sprites
         .iter()
         .map(|s| {
@@ -192,8 +203,9 @@ pub fn save_code(map_id: i32, sprites: &[Sprite], signature: &str, marks: &Marks
         })
         .collect();
     let regions: Vec<String> = marks.iter().map(|(cell, region)| format!("{cell:?}=>{region}")).collect();
+    let open = if open.is_empty() { String::new() } else { format!(",'open'=>{:?}", Vec::from_iter(open)) };
     format!(
-        "save_data({{'version'=>{VERSION},'signature'=>'{signature}','sprites'=>[{}],'regions'=>{{{}}}}}, '{}')",
+        "save_data({{'version'=>{VERSION},'signature'=>'{signature}','sprites'=>[{}],'regions'=>{{{}}}{open}}}, '{}')",
         sprites.join(","),
         regions.join(","),
         file(map_id)
@@ -225,11 +237,16 @@ mod tests {
     fn save_code_writes_the_documented_hash() {
         let marks = Marks::from([([1, 0], 3), ([4, 2], 19)]);
         assert_eq!(
-            save_code(7, &[Sprite { group: 2, tileset: 12, ..sprite(40) }], "ab", &marks),
+            save_code(7, &[Sprite { group: 2, tileset: 12, ..sprite(40) }], "ab", &marks, &BTreeSet::new()),
             "save_data({'version'=>7,'signature'=>'ab','sprites'=>[{'x'=>40,'y'=>-3,'width'=>2,'height'=>1,'group'=>2,'tileset'=>12,'tiles'=>[[0,0,5],[1536,0,6]]}],'regions'=>{[1, 0]=>3,[4, 2]=>19}}, 'Data/Parallax007.rvdata2')"
         );
         assert_eq!(parse("ab//1,0,3;4,2,19").unwrap().marks, marks);
         assert!(parse("ab//1,0").is_err());
+        let open = BTreeSet::from([[4, 7], [0, 2]]);
+        assert!(save_code(7, &[], "", &marks, &open).ends_with(",'regions'=>{[1, 0]=>3,[4, 2]=>19},'open'=>[[0, 2], [4, 7]]}, 'Data/Parallax007.rvdata2')"));
+        let map = parse("ab//1,0,3/0,2;4,7").unwrap();
+        assert_eq!((map.open, map.marks.len()), (open, 1));
+        assert!(parse("ab//1,0,3/4").is_err());
     }
 
     #[test]

@@ -98,7 +98,29 @@ pub unsafe fn size(palette: *const u8) -> Option<(usize, usize)> {
 
 /// True when the palette of map view `view` shows regions.
 pub unsafe fn region_mode(view: *const u8) -> bool {
-    palette(view).is_some_and(|p| *(p.add(REGION_MODE) as *const i32) != 0)
+    palette(view).is_some_and(|p| shows_regions(p))
+}
+
+pub unsafe fn shows_regions(palette: *const u8) -> bool {
+    *(palette.add(REGION_MODE) as *const i32) != 0
+}
+
+/// Where the palette has regions::OPEN: after the editor's 64 regions.
+pub const OPEN_TILE: (i32, i32) = (0, 8);
+
+/// The region that the palette has selected. It is where the brush has the
+/// first tile.
+pub unsafe fn region(palette: *const u8) -> i32 {
+    *(palette.add(BRUSH_TILES) as *const u16) as i32
+}
+
+/// Selects `region`, which is at (`x`, `y`) in the palette, as a click does.
+pub unsafe fn select_region(palette: *const u8, region: i32, (x, y): (i32, i32)) {
+    let palette = palette as *mut u8;
+    *(palette.add(BRUSH_TILES) as *mut u16) = region as u16;
+    *(palette.add(BRUSH_WIDTH) as *mut i32) = 1;
+    *(palette.add(BRUSH_HEIGHT) as *mut i32) = 1;
+    *(palette.add(SELECTION) as *mut RECT) = RECT { left: x, top: y, right: x + 1, bottom: y + 1 };
 }
 
 /// The palette's brush for map view `view`, without the empty rows and

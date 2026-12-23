@@ -107,6 +107,12 @@ const EDITOR_SHIFT_MAP: usize = 6107;
 const EDITOR_MODES: core::ops::RangeInclusive<usize> = 6012..=6025;
 /// The last Ruby code that the editor runs to close a project.
 const CLOSE_PROJECT: &[u8] = b"$data_maps = {}";
+/// The starts of the code that the editor runs to save a map, and to load one
+/// unless it is in memory.
+const SAVE_MAP: &[u8] = b"save_data($data_maps[";
+const LOAD_MAP: &[u8] = b"unless $data_maps.has_key?(@map_id)";
+/// The layer of a map's Table with the regions, in the high byte.
+const REGION_LAYER: usize = 3;
 /// In the code the editor runs to delete a map. It also drops maps from
 /// memory, which is only the part before this.
 const DELETE_MAP: &[u8] = b"$data_mapinfos.delete(";
@@ -913,6 +919,87 @@ pub fn blocked(map_id: i32, width: usize, height: usize) -> Vec<bool> {
     })
 }
 
+/// The cells of map `map_id` that the user keeps open, row by row. Empty when
+/// there is none.
+pub fn open_cells(map_id: i32) -> Vec<bool> {
+    let is_open = |&v: &u16| (v >> 8) as i32 == regions::OPEN;
+    let read = |table: &mut [u16], (width, height): (usize, usize)| {
+        let layer = table.get(REGION_LAYER * width * height..).unwrap_or_default();
+        if layer.iter().any(|v| is_open(v)) { layer.iter().map(|v| is_open(v)).collect() } else { Vec::new() }
+    };
+    crate::ruby::with_map_table(map_id, read).unwrap_or_default()
+}
+
+/// The same, as cells. None when the editor does not have the map in memory.
+fn read_open(map_id: i32) -> Option<BTreeSet<Cell>> {
+    let width = crate::ruby::with_map_table(map_id, |_, size| size.0)?;
+    Some(cells_where(&open_cells(map_id), width).collect())
+}
+
+/// Gives the cells `open` of map `map_id` their region, where they have none.
+fn set_open(map_id: i32, open: &BTreeSet<Cell>) {
+    crate::ruby::with_map_table(map_id, |table, (width, height)| {
+        for &[x, y] in open.iter().filter(|c| c[0] < width && c[1] < height) {
+            if let Some(v) = table.get_mut((REGION_LAYER * height + y) * width + x).filter(|v| **v >> 8 == 0) {
+                *v |= (regions::OPEN as u16) << 8;
+            }
+        }
+    });
+}
+
+/// Runs `save`, which writes map `map_id`'s file. Meanwhile the map has no
+/// region in the cells that the user keeps open, as the file must not.
+fn without_open<R>(map_id: i32, save: impl FnOnce() -> R) -> R {
+    let open = take_open(map_id);
+    let result = save();
+    set_open(map_id, &open);
+    result
+}
+
+fn take_open(map_id: i32) -> BTreeSet<Cell> {
+    let open = read_open(map_id).unwrap_or_default();
+    if !open.is_empty() {
+        crate::ruby::with_map_table(map_id, |table, (width, height)| {
+            for &[x, y] in &open {
+                table[(REGION_LAYER * height + y) * width + x] &= 0xff;
+            }
+        });
+    }
+    open
+}
+
+/// What `before_eval` leaves for `after_eval`.
+#[derive(Default)]
+pub struct Before {
+    /// The code saves this map, and these cells get their region back.
+    saves: Option<(i32, BTreeSet<Cell>)>,
+    /// The code loads this map.
+    loads: Option<i32>,
+}
+
+/// Runs before the editor evaluates `code` in Ruby.
+pub fn before_eval(code: &[u8]) -> Before {
+    let code = code.trim_ascii();
+    let mut before = Before::default();
+    if let Some(rest) = code.strip_prefix(SAVE_MAP) {
+        let id = core::str::from_utf8(rest).ok().and_then(|r| r.split(']').next()?.parse().ok());
+        before.saves = id.map(|id| (id, take_open(id)));
+    } else if code.starts_with(LOAD_MAP) && crate::ruby::get_int("$data_maps.has_key?(@map_id) ? 1 : 0") == Some(0) {
+        before.loads = crate::ruby::get_int("@map_id");
+    }
+    before
+}
+
+/// The editor read map `id` from its file, which does not say which cells stay
+/// open.
+fn on_load(id: i32) {
+    let note = crate::ruby::get_string(&format!("$data_maps[{id}].note.to_s")).unwrap_or_default();
+    if uses_mapper(&note) {
+        let open = with(|m| m.maps.entry(id).or_insert_with(|| load(id)).open.clone());
+        set_open(id, &open);
+    }
+}
+
 /// True when the map with the note `note` uses the mapper.
 pub fn uses_mapper(note: &str) -> bool {
     note.to_ascii_lowercase().contains(TAG)
@@ -1057,7 +1144,13 @@ unsafe fn handle_key(msg: &MSG) -> bool {
 /// Runs after the editor evaluates `code` in Ruby. Saves the sprites when
 /// the editor saves the project, after the database and before the maps,
 /// and forgets them when it closes or opens a project.
-pub fn after_eval(code: &[u8]) {
+pub fn after_eval(code: &[u8], before: Before) {
+    if let Some((id, open)) = before.saves {
+        set_open(id, &open);
+    }
+    if let Some(id) = before.loads {
+        on_load(id);
+    }
     let code = code.trim_ascii();
     match code {
         b"rpgvx_save" => save_all(),
@@ -1116,6 +1209,7 @@ unsafe fn on_view_message(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) ->
         WM_LAYOUT => {
             let tagged = TAGGED.load(Relaxed);
             crate::palette_view::show_button(tagged);
+            crate::palette_view::drop_open();
             if mode() {
                 // Back from a map that does not use the mapper.
                 show_hidden_layers();
@@ -2305,17 +2399,18 @@ fn load(map_id: i32) -> MapSprites {
 fn save_all() {
     // The save changes regions, which are not the user's to undo.
     with(|m| m.settle());
-    let maps: Vec<(i32, Vec<Sprite>, Option<Saved>, bool, Marks)> = with(|m| {
-        let saved = |s: &MapSprites| Some(Saved { signature: s.signature.clone()?, blocked: s.blocked.clone() });
-        m.maps.iter().filter(|(_, s)| s.error.is_none()).map(|(&id, s)| (id, s.sprites.clone(), saved(s), s.dirty, s.marks.clone())).collect()
+    let maps: Vec<(i32, Vec<Sprite>, Option<Saved>, bool, Marks, BTreeSet<Cell>)> = with(|m| {
+        let saved = |s: &MapSprites| Some(Saved { signature: s.signature.clone()?, blocked: s.blocked.clone(), open: s.open.clone() });
+        m.maps.iter().filter(|(_, s)| s.error.is_none()).map(|(&id, s)| (id, s.sprites.clone(), saved(s), s.dirty, s.marks.clone(), s.open.clone())).collect()
     });
     let mut errors = Vec::new();
-    for (id, list, saved, dirty, mut marks) in maps {
-        if !dirty && saved.is_none() {
+    for (id, list, saved, dirty, mut marks, was_open) in maps {
+        let open = read_open(id).unwrap_or_else(|| was_open.clone());
+        if !dirty && saved.is_none() && open == was_open {
             // No sprites and no file.
             continue;
         }
-        match save_map(id, &list, saved.filter(|_| !dirty), &mut marks) {
+        match save_map(id, &list, saved.filter(|_| !dirty), &mut marks, &open, &was_open) {
             Ok(saved) => with(|m| {
                 if let Some(s) = m.maps.get_mut(&id) {
                     s.dirty = false;
@@ -2323,6 +2418,7 @@ fn save_all() {
                     s.blocked = saved.blocked;
                     s.saved_marks = marks.clone();
                     s.marks = marks;
+                    s.open = saved.open;
                 }
             }),
             Err(error) => {
@@ -2341,6 +2437,8 @@ struct Saved {
     signature: String,
     /// See MapSprites::blocked.
     blocked: Option<Vec<Cell>>,
+    /// See MapSprites::open.
+    open: BTreeSet<Cell>,
 }
 
 /// Runs `code`, whose value is a string that starts with "!" for an error.
@@ -2370,8 +2468,9 @@ fn read_tileset(id: u32) -> Info {
 /// Saves map `id`'s sprites, `list`: their images, fog blocks and file when
 /// they or the tileset changed since `saved`, then the regions of the cells
 /// they block when the map has the tag. `saved` is None when the sprites
-/// changed. `marks` are the map's, see regions.rs.
-fn save_map(id: i32, list: &[Sprite], saved: Option<Saved>, marks: &mut Marks) -> Result<Saved, String> {
+/// changed. `marks` are the map's, see regions.rs, and `open` the cells that
+/// the user keeps open, which were `was_open` in the file.
+fn save_map(id: i32, list: &[Sprite], saved: Option<Saved>, marks: &mut Marks, open: &BTreeSet<Cell>, was_open: &BTreeSet<Cell>) -> Result<Saved, String> {
     let info = run_ruby(&format!(
         "begin; m = $data_maps[{id}] || load_data(sprintf('Data/Map%03d.rvdata2', {id})); t = $data_tilesets[m.tileset_id]; [m.width, m.height, m.note.to_s.downcase.include?('{TAG}') ? 1 : 0, t.flags._dump(0).unpack('H*')[0], t.tileset_names.join('|')].join(','); rescue Exception => e; '!' + e.message.to_s; end"
     ))?;
@@ -2385,8 +2484,9 @@ fn save_map(id: i32, list: &[Sprite], saved: Option<Saved>, marks: &mut Marks) -
     if let Some(saved) = saved.as_ref().filter(|_| !tagged) {
         // A map that does not use the mapper stays as it is, also after a
         // change to its tileset.
-        return Ok(Saved { signature: saved.signature.clone(), blocked: saved.blocked.clone() });
+        return Ok(Saved { signature: saved.signature.clone(), blocked: saved.blocked.clone(), open: was_open.clone() });
     }
+    let open = if tagged { open } else { was_open };
     let mut infos: HashMap<u32, Info> = others.into_iter().map(|t| (t, read_tileset(t))).collect();
     infos.insert(0, Info { names, flags });
     let signature = sprites::signature(list, &infos);
@@ -2399,7 +2499,7 @@ fn save_map(id: i32, list: &[Sprite], saved: Option<Saved>, marks: &mut Marks) -
         }
         if saved.is_none() {
             let started = unsafe { GetTickCount() };
-            save_images(id, list, &mut tilesets, (width, height), &signature, marks)?;
+            save_images(id, list, &mut tilesets, (width, height), &signature, marks, open)?;
             crate::log!("map {id}: saved {} sprites in {} ms", list.len(), unsafe { GetTickCount() }.wrapping_sub(started));
         }
         let all: Vec<&Sprite> = list.iter().collect();
@@ -2407,16 +2507,16 @@ fn save_map(id: i32, list: &[Sprite], saved: Option<Saved>, marks: &mut Marks) -
         blocked = Some(cells_where(&cells, width).collect());
     }
     if let Some(blocked) = blocked.as_ref().filter(|_| tagged) {
-        if mark_regions(id, blocked, marks)? {
-            run_ruby(&format!("begin; {}; 'ok'; rescue Exception => e; '!' + e.message.to_s; end", sprites::save_code(id, list, &signature, marks)))?;
+        if mark_regions(id, blocked, marks, open)? || open != was_open {
+            run_ruby(&format!("begin; {}; 'ok'; rescue Exception => e; '!' + e.message.to_s; end", sprites::save_code(id, list, &signature, marks, open)))?;
         }
     }
-    Ok(Saved { signature, blocked })
+    Ok(Saved { signature, blocked, open: open.clone() })
 }
 
 /// Draws the layers of map `id`, `size` cells large, to images, puts their
 /// fog blocks in the map's note, and saves the map and the sprites' file.
-fn save_images(id: i32, list: &[Sprite], tilesets: &mut Tilesets, size: (usize, usize), signature: &str, marks: &Marks) -> Result<(), String> {
+fn save_images(id: i32, list: &[Sprite], tilesets: &mut Tilesets, size: (usize, usize), signature: &str, marks: &Marks, open: &BTreeSet<Cell>) -> Result<(), String> {
     // Without the sprites' file, images with these names are not the mapper's.
     let taken = (0..LAYERS.len()).map(|l| format!("{FOGS}/{}.png", fog_name(id, l))).find(|path| Path::new(path).exists());
     if let Some(path) = taken.filter(|_| !Path::new(&sprites::file(id)).exists()) {
@@ -2460,10 +2560,11 @@ fn save_images(id: i32, list: &[Sprite], tilesets: &mut Tilesets, size: (usize, 
         let hex: String = new.bytes().map(|b| format!("{b:02x}")).collect();
         format!("m.note = ['{hex}'].pack('H*').force_encoding('UTF-8'); ")
     };
-    run_ruby(&format!(
+    let code = format!(
         "begin; {map}; {set}save_data(m, sprintf('Data/Map%03d.rvdata2', {id})); {save}; 'ok'; rescue Exception => e; '!' + e.message.to_s; end",
-        save = sprites::save_code(id, list, signature, marks),
-    ))?;
+        save = sprites::save_code(id, list, signature, marks, open),
+    );
+    without_open(id, || run_ruby(&code))?;
     for path in emptied {
         std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         crate::log!("map {id}: deleted {}, its layer has no tiles", path.display());
@@ -2495,18 +2596,23 @@ fn read_cells(id: i32, cells: &BTreeSet<Cell>) -> Result<HashMap<Cell, i32>, Str
 
 /// Brings the regions of map `id` up to date with the cells `blocked`, see
 /// regions.rs. The shadow in the low byte stays. The Table changes in place,
-/// as the editor paints on it. True when `marks` changed.
-fn mark_regions(id: i32, blocked: &[Cell], marks: &mut Marks) -> Result<bool, String> {
+/// as the editor paints on it. The cells `open` never get the blocking region.
+/// True when `marks` changed.
+fn mark_regions(id: i32, blocked: &[Cell], marks: &mut Marks, open: &BTreeSet<Cell>) -> Result<bool, String> {
     let blocked: BTreeSet<Cell> = blocked.iter().copied().collect();
     let found = read_cells(id, &blocked.iter().copied().chain(marks.keys().copied()).collect())?;
     let before = with(|m| m.maps.get(&id).map(|s| s.saved_marks.clone())).unwrap_or_default();
-    let changes = regions::update(marks, &blocked, |cell| found.get(&cell).copied());
+    // A map that is not in memory comes from its file, which does not say that
+    // a cell is open.
+    let region = |cell: Cell| found.get(&cell).map(|&r| if r == 0 && open.contains(&cell) { regions::OPEN } else { r });
+    let changes = regions::update(marks, &blocked, region);
     if !changes.is_empty() {
         let list: Vec<[i32; 3]> = changes.iter().map(|&([x, y], region)| [x as i32, y as i32, region]).collect();
-        run_ruby(&format!(
+        let code = format!(
             "begin; {}; {list:?}.each {{ |x, y, r| t[x, y, 3] = r << 8 | t[x, y, 3] & 0xff }}; save_data(m, 'Data/Map{id:03}.rvdata2'); 'ok'; rescue Exception => e; '!' + e.message.to_s; end",
             map_code(id)
-        ))?;
+        );
+        without_open(id, || run_ruby(&code))?;
         let set = changes.iter().filter(|c| c.1 == BLOCK_REGION).count();
         crate::log!("map {id}: {set} cells got region {BLOCK_REGION}, {} got theirs back", changes.len() - set);
         overlay::redraw();

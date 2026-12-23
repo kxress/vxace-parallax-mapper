@@ -9,7 +9,7 @@
 // editor does.
 
 use crate::references::Reference;
-use crate::regions::{Marks, BLOCK};
+use crate::regions::{Marks, BLOCK, OPEN};
 use crate::shift::By;
 use crate::sprites::Sprite;
 
@@ -193,6 +193,8 @@ impl Tiles {
                 // No object blocks the cell, so the mapper's region would
                 // stay there for good.
                 None => e.old_painted,
+                // The mapper does not block a cell that the user keeps open.
+                Some(_) if region(e.old) == OPEN => e.old,
                 Some(under) if region(e.old) == BLOCK => {
                     *under = region(e.old_painted);
                     e.old
@@ -328,6 +330,23 @@ mod tests {
         assert!(!tiles.swap(&mut after.clone(), (1, 2), &mut marks));
         assert_eq!(Tiles::between(&[0; 8], &[0, 0, 0, 0, 0, 0, 0x0200, 0], SIZE, &marks).what(), "regions");
         assert_eq!(Tiles::between(&[0; 8], &[0, 0, 0, 0, 0, 0, 5, 0], SIZE, &marks).what(), "shadows");
+    }
+
+    #[test]
+    fn a_cell_stays_open_after_undo_a_save_and_redo() {
+        let region = |r: i32| (r as u16) << 8;
+        let (mut before, mut after) = ([0; 8], [0; 8]);
+        (before[REGION], after[REGION]) = (region(BLOCK), region(OPEN));
+        // Region 3 is under the mapper's. The save after the stroke forgets it
+        // there.
+        let mut tiles = Tiles::between(&before, &after, SIZE, &Marks::from([(CELL, 3)]));
+        let (mut table, mut marks) = (after, Marks::new());
+        assert!(tiles.swap(&mut table, SIZE, &mut marks));
+        assert_eq!(table[REGION], region(3));
+        // The save after the undo blocks the cell.
+        (table[REGION], marks) = (region(BLOCK), Marks::from([(CELL, 3)]));
+        assert!(tiles.swap(&mut table, SIZE, &mut marks));
+        assert_eq!(table[REGION], region(OPEN));
     }
 
     /// A stroke that paints region 5 on CELL, where region 3 is under the

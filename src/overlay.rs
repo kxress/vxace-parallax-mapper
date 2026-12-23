@@ -14,7 +14,7 @@
 // - The tile method's call that draws the upper tile layer goes to
 //   `upper_layer_stub`, which draws the layers on the tile after it.
 
-use crate::fog_image::{mul, FogImage};
+use crate::fog_image::{mul, FogImage, Pixels};
 use crate::fog_note::{self, Fog};
 use crate::passage::Table;
 use crate::patch;
@@ -26,7 +26,7 @@ use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 
 const MAP_VIEW_CLASS: &str = "AfxFrameOrView90su";
@@ -213,9 +213,12 @@ struct Paint {
     outlines: Vec<Outline>,
     /// A closed line through these map pixels, the lasso being drawn.
     lasso: Vec<(i32, i32)>,
-    /// The map's width in cells and whether the mapper's tiles block each
-    /// cell, when the passage view is on.
-    passage: Option<(usize, Vec<bool>)>,
+    /// Whether the mapper's tiles block each cell of the map, row by row, when
+    /// the passage view is on.
+    passage: Option<Vec<bool>>,
+    /// Whether the user keeps each cell open, when regions or passage show.
+    /// Empty when none is.
+    open: Vec<bool>,
 }
 
 thread_local! {
@@ -290,6 +293,23 @@ pub fn show(lower: bool, upper: bool) {
     redraw();
 }
 
+/// How the region that keeps a cell open looks: white, with the ring that the
+/// tileset's passage settings have for what the player can walk on.
+pub fn open_image() -> &'static FogImage {
+    static IMAGE: OnceLock<FogImage> = OnceLock::new();
+    IMAGE.get_or_init(|| {
+        let mut pixels = Pixels::new(32, 32);
+        for (i, pixel) in pixels.data.iter_mut().enumerate() {
+            let (x, y) = ((i % 32) as f32 - 15.5, (i / 32) as f32 - 15.5);
+            let ring = (2.0 - (x.hypot(y) - 8.0).abs()).clamp(0.0, 1.0);
+            let edge = x.abs().max(y.abs()) > 15.0;
+            let white = tint(0xffffff, if edge { 225 } else { 180 });
+            *pixel = crate::fog_image::over(white, tint(0x2f5f9e, (ring * 255.0) as u8));
+        }
+        FogImage::new(pixels)
+    })
+}
+
 /// The images of the open map's fogs that move with it, without the mapper's.
 pub fn painted_layers() -> Vec<String> {
     STATE.with(|state| state.try_borrow().map(|s| s.layers.iter().map(|l| l.fog.name.clone()).collect()).unwrap_or_default())
@@ -339,8 +359,9 @@ unsafe fn prepare(view: *mut u8) -> Option<Paint> {
         let size = (state.map_size.0 * 32, state.map_size.1 * 32);
         crate::mapper::show_map(state.map_id, size, tagged);
         let passage = tagged && SHOW_PASSAGE.load(Relaxed);
+        let open = if tagged && (passage || crate::palette::region_mode(view)) { crate::mapper::open_cells(state.map_id) } else { Vec::new() };
         let references = if tagged { crate::mapper::references(state.map_id) } else { None };
-        if !(lower || upper || passage || references.is_some()) {
+        if !(lower || upper || passage || references.is_some() || open.contains(&true)) {
             return None;
         }
         let (references, corners) = references.unwrap_or_default();
@@ -361,12 +382,12 @@ unsafe fn prepare(view: *mut u8) -> Option<Paint> {
         items.sort_by_key(|i| (i.depth, i.id));
         // After items, which finds the brush under the mouse.
         let (width, height) = (state.map_size.0.max(0) as usize, state.map_size.1.max(0) as usize);
-        let passage = passage.then(|| (width, crate::mapper::blocked(state.map_id, width, height)));
+        let passage = passage.then(|| crate::mapper::blocked(state.map_id, width, height));
         if let Some([(x, y), _, (right, bottom), _]) = corners {
             outlines.push(Outline { x, y, width: right - x, height: bottom - y, kind: OutlineKind::Reference });
         }
-        let shows = !items.is_empty() || !references.is_empty() || !outlines.is_empty() || !lasso.is_empty() || passage.is_some();
-        shows.then_some(Paint { map_size: state.map_size, items, references, handles, outlines, lasso, passage })
+        let shows = !items.is_empty() || !references.is_empty() || !outlines.is_empty() || !lasso.is_empty() || passage.is_some() || open.contains(&true);
+        shows.then_some(Paint { open, map_size: state.map_size, items, references, handles, outlines, lasso, passage })
     })
 }
 
@@ -483,10 +504,16 @@ impl Paint {
                 }
             }
         }
-        let blocked = self.passage.as_ref().is_some_and(|(columns, cells)| {
-            let (x, y) = (x.max(0) as usize, y.max(0) as usize);
-            x < *columns && cells.get(y * columns + x) == Some(&true)
-        });
+        let cell = |cells: &[bool]| (0..self.map_size.0).contains(&x) && cells.get((y.max(0) * self.map_size.0 + x) as usize) == Some(&true);
+        let open = cell(&self.open);
+        if open {
+            let image = open_image().at_zoom(zoom);
+            for map_y in top..bottom {
+                let src = &image.data[(map_y - top) as usize * image.width..][..(right - left) as usize];
+                blend(core::slice::from_raw_parts_mut(at(left, map_y), src.len()), src, 255, 0);
+            }
+        }
+        let blocked = !open && self.passage.as_ref().is_some_and(|cells| cell(cells));
         if blocked {
             let thick = (tile / 8).max(1);
             let (inside, frame) = (tint(BLOCKED_COLOR, BLOCKED_TINT), tint(BLOCKED_COLOR, FRAME_TINT));
