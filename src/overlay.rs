@@ -153,6 +153,8 @@ struct State {
     flags: Vec<u16>,
     read_at: Option<u32>,
     layers: Vec<Layer>,
+    /// The fogs of the mapper's two layers, as the note has them.
+    own: [Option<Fog>; 2],
     images: HashMap<PathBuf, Loaded>,
 }
 
@@ -165,6 +167,8 @@ pub struct Item {
     pub opacity: u8,
     pub blend: i32,
     pub depth: i32,
+    /// The fog's ID. Of two as deep, the one with the higher ID is on top.
+    pub id: i32,
     pub image: Arc<FogImage>,
 }
 
@@ -341,16 +345,15 @@ unsafe fn prepare(view: *mut u8) -> Option<Paint> {
             .iter()
             .filter(|l| if l.fog.depth > PLAYER_DEPTH { upper } else { lower })
             .filter(|l| l.fog.opacity > 0)
-            .map(|l| Item { x: 0, y: 0, opacity: l.fog.opacity.min(255) as u8, blend: l.fog.blend, depth: l.fog.depth, image: l.image.clone() })
+            .map(|l| Item { x: 0, y: 0, opacity: l.fog.opacity.min(255) as u8, blend: l.fog.blend, depth: l.fog.depth, id: l.fog.id, image: l.image.clone() })
             .collect();
-        let (sprites, mut outlines, lasso) = crate::mapper::items(state.map_id, &state.tileset, &state.flags, [lower, upper]);
+        let (sprites, mut outlines, lasso) = crate::mapper::items(state.map_id, &state.tileset, &state.flags, [lower, upper], &state.own);
         items.extend(sprites);
         if read && tagged {
             crate::mapper::read_tilesets();
         }
-        // A stable sort: the mapper's layers come after fogs as deep, as
-        // their fogs have the highest ids.
-        items.sort_by_key(|i| i.depth);
+        // A stable sort: the mapper's sprites keep their order in each layer.
+        items.sort_by_key(|i| (i.depth, i.id));
         // After items, which finds the brush under the mouse.
         let (width, height) = (state.map_size.0.max(0) as usize, state.map_size.1.max(0) as usize);
         let passage = passage.then(|| (width, crate::mapper::blocked(state.map_id, width, height)));
@@ -570,10 +573,12 @@ impl State {
         self.map_size = (width, height);
         let mut layers = Vec::new();
         // The mapper draws its own layers from its sprites, which can be
-        // newer than their images.
+        // newer than their images, as the note says that they show.
+        let mut own = [None, None];
         let generated: Vec<String> = (0..crate::mapper::LAYERS.len()).map(|l| crate::mapper::fog_name(map_id, l)).collect();
         for fog in fog_note::parse(&self.note) {
-            if generated.contains(&fog.name) {
+            if let Some(layer) = generated.iter().position(|name| *name == fog.name) {
+                own[layer].get_or_insert(fog);
                 continue;
             }
             // In game such a fog scrolls at its own speed, so no fixed place
@@ -592,8 +597,8 @@ impl State {
                 layers.push(Layer { fog, image });
             }
         }
-        // A stable sort keeps note order for equal depths.
-        layers.sort_by_key(|l| l.fog.depth);
+        self.own = own;
+        layers.sort_by_key(|l| (l.fog.depth, l.fog.id));
         if changed {
             let names: Vec<_> = layers.iter().map(|l| format!("{} (depth {})", l.fog.name, l.fog.depth)).collect();
             crate::log!("map {map_id} ({width}x{height}): layers {names:?}");

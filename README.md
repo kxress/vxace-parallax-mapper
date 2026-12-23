@@ -85,11 +85,13 @@ A rectangle or a lasso selects the objects whose middle is inside it. The middle
 
 A group is selected and moved as one. A rectangle or a lasso selects it when the middle of all its tiles together is inside. Grouping needs two or more objects that are not already all in one group, and takes them out of any group they were in. The game ignores groups.
 
+**Shift Map** (Ctrl+T) moves the objects and the reference images along with the map's tiles. What leaves the map at one side comes back at the other. An object on the edge isn't cut: it goes whole to the side where its center comes out, and a group goes as one. Fog images you painted in an image editor don't move.
+
 The objects of map 13 are kept in `Data/Parallax013.rvdata2`. When you save the project, the editor also writes `Graphics/Fogs/Parallax013_Below.png` and `Graphics/Fogs/Parallax013_Above.png`, and adds a fog block for each image at the end of the map note:
 
 ```
 <fog effect>
-id: 4
+id: 98
 name: "Parallax013_Below"
 opacity: 255
 move: 32
@@ -97,7 +99,11 @@ depth: 100
 </fog effect>
 ```
 
-Saving a map whose objects changed replaces these blocks and images. It also replaces them after a change to the tileset's image names, or to the star or passage of a tile the objects use. An edit to a tileset's image file doesn't count. To draw the layers again after one, move an object and move it back, then save. A layer with no tiles gets neither image nor block, and its old image is deleted. Edit the objects in the editor, not the images or the blocks.
+Saving a map whose objects changed draws these images again. So does a save after a change to the tileset's image names, or to the star or passage of a tile the objects use. An edit to a tileset's image file doesn't count. To draw the layers again after one, move an object and move it back, then save. A layer with no tiles gets neither image nor block, and its old image is deleted. Edit the objects in the editor, not the images.
+
+The mapper never changes the fog blocks you wrote. Once its own two blocks are in the note, it never moves or rewrites them, so you can move them and change their depth, opacity or blend. The editor's preview shows that, and saving keeps it. Their IDs are 98 and 99 in every map, or the next free ones if a fog of yours has those.
+
+The Fog and Overlay script keeps fogs by ID. A fog stays on screen when the player goes to another map, until a fog with the same ID replaces it or `<no fog>` clears them all. In a map without the mapper that the player can enter from one with it, write `<no fog: 98, 99>` in the note to clear only these two.
 
 ## Undo and redo
 
@@ -105,7 +111,7 @@ The mapper replaces the editor's undo and puts a **Redo** button beside **Undo**
 
 Each map keeps its last 200 changes until you close the project. Saving does not clear them. The editor by itself keeps 16, can't redo, and forgets them when you save or open another map.
 
-Shifting a map or changing its size can't be undone. After that, only the earlier changes to objects and reference images can be undone.
+Undo and redo cover **Shift Map**. Changing a map's size can't be undone. After that, only the earlier changes to objects and reference images can be undone.
 
 ## Trace an image
 
@@ -141,7 +147,7 @@ Passage comes from the tileset the object came from, which is the one in the map
 
 The B key, or the button with the red sign, shows in red the cells that the objects block, and those that the tiles you are placing would.
 
-A change to the tileset reaches the regions of a map when you open that map and save. If you resize or shift a map in Map Properties, the placed tiles don't move with it.
+A change to the tileset reaches the regions of a map when you open that map and save. If you change a map's size in Map Properties, the placed tiles stay where they are.
 
 ## Show other fog layers
 

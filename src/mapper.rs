@@ -36,7 +36,8 @@
 // editor does itself, in every map, see history.rs.
 
 use crate::commands::Command;
-use crate::fog_image::{FogImage, Pixels};
+use crate::fog_image::{mul, FogImage, Pixels};
+use crate::fog_note::{self, Fog, Own};
 use crate::icons::Icon;
 use crate::history::{Change, History};
 use crate::menu::{self, End, Entry};
@@ -61,9 +62,11 @@ pub struct Layer {
     /// The depth of the layer's fog. Fogs at depth 100 or less draw below
     /// the player.
     pub depth: i32,
+    /// The fog's ID, see fog_note.rs.
+    pub id: i32,
 }
 
-pub const LAYERS: [Layer; 2] = [Layer { suffix: "Below", depth: 100 }, Layer { suffix: "Above", depth: 300 }];
+pub const LAYERS: [Layer; 2] = [Layer { suffix: "Below", depth: 100, id: 98 }, Layer { suffix: "Above", depth: 300, id: 99 }];
 /// How opaque the brush under the mouse is.
 const GHOST_OPACITY: u8 = 160;
 const FOGS: &str = "Graphics/Fogs";
@@ -893,8 +896,8 @@ fn on_command(id: usize) -> bool {
 /// layers `shown`, below and above the player, the brush under the mouse,
 /// the outlines of the selected sprites and of the rectangle being drawn,
 /// and the lasso being drawn.
-pub fn items(map_id: i32, tileset: &[String], flags: &[u16], shown: [bool; 2]) -> (Vec<Item>, Vec<Outline>, Vec<(i32, i32)>) {
-    with(|m| m.items(map_id, tileset, flags, shown))
+pub fn items(map_id: i32, tileset: &[String], flags: &[u16], shown: [bool; 2], fogs: &[Option<Fog>; 2]) -> (Vec<Item>, Vec<Outline>, Vec<(i32, i32)>) {
+    with(|m| m.items(map_id, tileset, flags, shown, fogs))
 }
 
 /// Whether the tiles of map `map_id`'s sprites, and of the brush under the
@@ -1577,7 +1580,7 @@ impl Mapper {
         }
     }
 
-    fn items(&mut self, map_id: i32, names: &[String], flags: &[u16], shown: [bool; 2]) -> (Vec<Item>, Vec<Outline>, Vec<(i32, i32)>) {
+    fn items(&mut self, map_id: i32, names: &[String], flags: &[u16], shown: [bool; 2], fogs: &[Option<Fog>; 2]) -> (Vec<Item>, Vec<Outline>, Vec<(i32, i32)>) {
         self.ghost = None;
         self.shown = shown;
         if map_id <= 0 {
@@ -1611,7 +1614,9 @@ impl Mapper {
             for (layer, tiles) in self.tilesets.get(s.tileset).split(&s.tiles).into_iter().enumerate() {
                 if shown[layer] && tiles.iter().flatten().any(|&id| id != 0) {
                     let image = self.tilesets.image(s.tileset, s.width, s.height, &tiles);
-                    items.push(Item { x: s.x, y: s.y, opacity, blend: 0, depth: LAYERS[layer].depth, image });
+                    // Before the first save the note has no fog for the layer.
+                    let (id, depth, fog_opacity, blend) = fogs[layer].as_ref().map_or((LAYERS[layer].id, LAYERS[layer].depth, 255, 0), |f| (f.id, f.depth, f.opacity.clamp(0, 255), f.blend));
+                    items.push(Item { x: s.x, y: s.y, opacity: mul(opacity, fog_opacity as u8), blend, depth, id, image });
                 }
             }
         }
@@ -2365,6 +2370,11 @@ fn save_map(id: i32, list: &[Sprite], saved: Option<Saved>, marks: &mut Marks) -
     let flags = parts.next().and_then(Table::from_hex).ok_or("could not read the tileset's flags")?.data;
     let names: Vec<String> = parts.next().unwrap_or_default().split('|').map(String::from).collect();
     let others: BTreeSet<u32> = list.iter().map(|s| s.tileset).filter(|&t| t != 0).collect();
+    if let Some(saved) = saved.as_ref().filter(|_| !tagged) {
+        // A map that does not use the mapper stays as it is, also after a
+        // change to its tileset.
+        return Ok(Saved { signature: saved.signature.clone(), blocked: saved.blocked.clone() });
+    }
     let mut infos: HashMap<u32, Info> = others.into_iter().map(|t| (t, read_tileset(t))).collect();
     infos.insert(0, Info { names, flags });
     let signature = sprites::signature(list, &infos);
@@ -2421,24 +2431,20 @@ fn save_images(id: i32, list: &[Sprite], tilesets: &mut Tilesets, size: (usize, 
         pixels.save(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         layers.push(layer);
     }
-    let blocks: Vec<String> = layers
-        .iter()
-        .enumerate()
-        .map(|(i, &layer)| {
-            format!(
-                r#""<fog effect>\r\nid: #{{top + {n}}}\r\nname: \"{name}\"\r\nopacity: 255\r\nmove: 32\r\ndepth: {depth}\r\n</fog effect>""#,
-                n = i + 1,
-                name = fog_name(id, layer),
-                depth = LAYERS[layer].depth
-            )
-        })
-        .collect();
-    // The note loses the blocks of the last save and gets the new ones at
-    // its end, with ids after the other fogs'.
-    let ours = format!(r#"(?:\r?\n)?<fog effect>(?:[^<]|<[^\/])*?name: *"Parallax{id:03}_(?:Below|Above)"(?:[^<]|<[^\/])*<\/fog effect>"#);
+    let own: Vec<Own> = (0..LAYERS.len()).map(|l| Own { name: fog_name(id, l), depth: LAYERS[l].depth, id: LAYERS[l].id, exists: layers.contains(&l) }).collect();
+    let map = format!("m = $data_maps[{id}] || load_data(sprintf('Data/Map%03d.rvdata2', {id}))");
+    let hex = run_ruby(&format!("begin; {map}; m.note.to_s.unpack('H*')[0]; rescue Exception => e; '!' + e.message.to_s; end"))?;
+    let bytes: Option<Vec<u8>> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok()).collect();
+    let note = bytes.and_then(|b| String::from_utf8(b).ok()).ok_or("the map's note could not be read")?;
+    let new = fog_note::with_own(&note, &own);
+    let set = if new == note {
+        String::new()
+    } else {
+        let hex: String = new.bytes().map(|b| format!("{b:02x}")).collect();
+        format!("m.note = ['{hex}'].pack('H*').force_encoding('UTF-8'); ")
+    };
     run_ruby(&format!(
-        r#"begin; m = $data_maps[{id}] || load_data(sprintf('Data/Map%03d.rvdata2', {id})); n = m.note.to_s.gsub(/{ours}/i, ''); top = n.scan(/<fog effect>((?:[^<]|<[^\/])*)<\/fog effect>/i).map {{ |b| b[0][/id: *(\d+)/i, 1].to_i }}.max || 0; b = [{blocks}]; unless b.empty?; n += "\r\n" unless n.empty? || n.end_with?("\n"); n += b.join("\r\n"); end; m.note = n; save_data(m, sprintf('Data/Map%03d.rvdata2', {id})); {save}; 'ok'; rescue Exception => e; '!' + e.message.to_s; end"#,
-        blocks = blocks.join(", "),
+        "begin; {map}; {set}save_data(m, sprintf('Data/Map%03d.rvdata2', {id})); {save}; 'ok'; rescue Exception => e; '!' + e.message.to_s; end",
         save = sprites::save_code(id, list, signature, marks),
     ))?;
     for path in emptied {

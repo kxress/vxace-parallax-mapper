@@ -61,6 +61,14 @@ A stroke adds its entry when the mouse button goes up. Generate Dungeon adds one
 
 0x5000c0 empties the list when the view gets a map, including after OK in Map Properties and after Shift Map. The view's Undo, 0x4e7070, undoes the last entry, reads the events again and repaints; with an empty list it only reads the events again and repaints. The document has a BOOL for each map at `+0xff8 + id * 4`. The editor saves the maps where it is 1. Undo does not set it.
 
+Shift Map, `WM_COMMAND` 6107, moves the tiles of all four layers in the map's Table, and then runs this for the events. The numbers added are the cells to move right and down. For left or up, they are the map's size minus the amount:
+
+```ruby
+for event in $data_maps[13].events.values;  event.x = (event.x + 73) % 75;  event.y = (event.y + 0) % 75;end;
+```
+
+The editor does the same for each start position on the map. It adds nothing to the undo list for any of this. The DLL reads the numbers from that code.
+
 ## Save
 
 Save Project is `WM_COMMAND` 57603 (Ctrl+S). The editor's data lives in Ruby, and it saves through `RGSSEval`, in this order:
