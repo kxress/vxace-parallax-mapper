@@ -12,8 +12,6 @@ pub const TEXT_SOFT: u32 = 0x5b7494;
 pub const TEXT_OFF: u32 = 0x9aabc0;
 pub const BORDER: u32 = 0x7f9dc4;
 pub const INK: u32 = 0x27486f;
-/// Where the opacity bar ends.
-pub const EDGE: u32 = 0x3f74b5;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Font {

@@ -38,8 +38,6 @@ const STRIP: [Option<(Part, i32)>; 8] = [
     Some((Part::Move, 28)),
 ];
 const SPACE: i32 = 4;
-/// The end of the opacity bar, which has the number. The rest fills up.
-const NUMBER_W: i32 = 42;
 /// Without images the strip has one button and says what it is for.
 const ADD_W: i32 = 112;
 const ABOUT: &str = "Images to trace over. Not in the game.";
@@ -171,7 +169,7 @@ impl Layout {
 
 /// The opacity in percent that the bar at `area` has with the mouse at `x`.
 fn opacity_at((left, _, w, _): Area, x: i32) -> u8 {
-    let part = ((x - left) as f32 / (w - NUMBER_W - 1) as f32).clamp(0.0, 1.0);
+    let part = ((x - left) as f32 / (w - 1) as f32).clamp(0.0, 1.0);
     // In steps of 5, which are easy to find again.
     ((part * 20.0).round() as u8 * 5).clamp(*OPACITY.start(), *OPACITY.end())
 }
@@ -258,18 +256,14 @@ fn render(images: &[Image], look: &Look, hover: Option<Part>, pressed: Option<Pa
                 button(&mut c, area, if over { Face::Over } else { Face::Plain });
                 let (left, top, wide, high) = (x as f32 + 1.0, y as f32 + 1.0, w as f32 - 2.0, h as f32 - 2.0);
                 c.round_rect(left, top, wide, high, 2.0, 0xffffff, 0xffffff);
-                let track = w - NUMBER_W;
-                let filled = (track - 1) * look.opacity as i32 / 100;
-                c.round_rect(left, top, filled.max(4) as f32, high, 2.0, 0xdcebfd, 0xaecff5);
-                // The edge would cross the word.
-                if filled > 14 + c.text_width("Opacity", Font::Normal) {
-                    c.fill(x + filled, y + 1, 1, h - 2, ui::EDGE);
-                }
-                c.fill(x + track, y + 1, 1, h - 2, 0xc9d9ee);
-                c.text(x + 9, middle, "Opacity", Font::Normal, ui::TEXT);
+                let filled = (w - 2) * look.opacity as i32 / 100;
+                c.round_rect(left, top, filled.max(4) as f32, high, 2.0, 0xd3e6fc, 0xa2c8f4);
+                let word = c.text(x + 9, middle, "Opacity", Font::Normal, ui::TEXT);
+                // The number goes along with the end of the filled part, inside
+                // it. In a short one it stays beside the word.
                 let percent = format!("{}%", look.opacity);
-                let left = x + track + 1 + (NUMBER_W - 1 - c.text_width(&percent, Font::Normal)) / 2;
-                c.text(left, middle, &percent, Font::Normal, ui::TEXT);
+                let number = x + filled - 7 - c.text_width(&percent, Font::Normal);
+                c.text(number.max(word + 6), middle, &percent, Font::Normal, ui::TEXT);
             }
             Part::Images => {
                 button(&mut c, area, face);
@@ -644,7 +638,7 @@ mod tests {
 
     #[test]
     fn the_opacity_goes_from_end_to_end() {
-        let bar = (100, 0, 101 + NUMBER_W, 22);
+        let bar = (100, 0, 101, 22);
         assert_eq!((opacity_at(bar, 0), opacity_at(bar, 150), opacity_at(bar, 400)), (*OPACITY.start(), 50, *OPACITY.end()));
     }
 
@@ -663,6 +657,9 @@ mod tests {
         render(&[], &look(None, 50, Blend::Normal, None), None, None).save("target/panel0.png");
         render(&three[..1], &look(Some(0), 50, Blend::Multiply, None), Some(Part::Move), None).save("target/panel1.png");
         render(&three, &look(Some(1), 80, Blend::Normal, Some(Part::Images)), Some(Part::Image(0)), None).save("target/panel2.png");
+        for opacity in [5, 25, 50, 65, 80, 100] {
+            render(&three, &look(Some(0), opacity, Blend::Normal, None), None, None).save(&format!("target/opacity{opacity}.png"));
+        }
         render(&three, &look(Some(1), 100, Blend::Overlay, Some(Part::Position)), Some(Part::Align(Align::Middle)), None).save("target/panel3.png");
     }
 }
