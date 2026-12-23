@@ -33,6 +33,8 @@ pub enum Icon {
     AlignBottom,
     /// The square of nine points. See draw_anchor.
     Anchor,
+    /// What the tiles make. See draw_point.
+    Object,
     /// The small arrow of a button that opens something.
     More,
     /// The editor's Map mode.
@@ -41,11 +43,11 @@ pub enum Icon {
     Delete,
 }
 
-const ALL: [Icon; 27] = {
+const ALL: [Icon; 28] = {
     use Icon::*;
     [
         Mode, Place, Select, Lasso, Snap, Group, Ungroup, Done, Below, Above, Blocked, Picture, AddPicture, Cover, Actual, Move, AlignLeft, AlignCenter,
-        AlignRight, AlignTop, AlignMiddle, AlignBottom, Anchor, More, Map, Redo, Delete,
+        AlignRight, AlignTop, AlignMiddle, AlignBottom, Anchor, Object, More, Map, Redo, Delete,
     ]
 };
 
@@ -188,6 +190,23 @@ pub fn draw_anchor(canvas: &mut Canvas, chosen: usize, x: i32, y: i32, on: bool)
     for i in 1..15 {
         canvas.blend(x + 1 + i, y + 15, SHADOW & 0xff_ffff, 0.26 * strength);
         canvas.blend(x + 15, y + 1 + i, SHADOW & 0xff_ffff, if i < 14 { 0.26 * strength } else { 0.0 });
+    }
+}
+
+/// Draws an object with a handle on one of its nine points.
+pub fn draw_point(canvas: &mut Canvas, point: usize, x: i32, y: i32) {
+    // The object goes from 3 to 12, and the handle, 4 pixels wide, over its
+    // edge.
+    let place = |v: usize| [2, 6, 10][v % 3];
+    let (left, top) = (x + place(point), y + place(point / 3));
+    let cells = || (0..16).map(|p| (p % 4, p / 4));
+    for (px, py) in cells() {
+        canvas.blend(left + px + 1, top + py + 1, SHADOW & 0xff_ffff, 0.26);
+    }
+    draw(canvas, Icon::Object, x, y, true);
+    for (px, py) in cells() {
+        let edge = px == 0 || px == 3 || py == 0 || py == 3;
+        canvas.put(left + px, top + py, if edge { 0xa8641a } else { 0xffcf74 });
     }
 }
 

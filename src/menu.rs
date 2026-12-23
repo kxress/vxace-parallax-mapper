@@ -59,7 +59,7 @@ const SCROLL_H: i32 = 16;
 /// The square of nine points: the space around it, and the side of a cell.
 /// Lines one pixel wide are around and between the cells.
 const GRID_PAD: i32 = 6;
-const CELL: i32 = 26;
+const CELL: i32 = 28;
 const GRID: i32 = 2 * GRID_PAD + 3 * (CELL + 1) + 1;
 
 /// How often a menu checks whether the user went to another program, and
@@ -290,12 +290,7 @@ fn render_grid(chosen: usize, hot: Option<usize>) -> Canvas {
             _ => (0xffffff, 0xf1f6fd),
         };
         c.gradient(x, y, CELL, CELL, top, bottom);
-        let middle = (x as f32 + CELL as f32 / 2.0, y as f32 + CELL as f32 / 2.0);
-        let (r, color) = if is_chosen { (4.5, 0x27578a) } else { (2.5, 0x9db9de) };
-        c.round_rect(middle.0 - r, middle.1 - r, 2.0 * r, 2.0 * r, r, color, color);
-        if is_chosen {
-            c.round_rect(middle.0 - 3.0, middle.1 - 3.0, 6.0, 6.0, 3.0, 0x6bceee, 0x3faae1);
-        }
+        icons::draw_point(&mut c, i as usize, x + (CELL - 16) / 2, y + (CELL - 16) / 2);
     }
     c
 }
