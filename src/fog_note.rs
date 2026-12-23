@@ -234,6 +234,14 @@ mod tests {
         let old = |after: &str| format!("{NOTE}{}\r\n{}{after}", mine[0].block(4), mine[1].block(5));
         let ids = |note: &str| fogs(&with_own(note, &mine)).iter().map(|f| f.0).collect::<Vec<_>>();
         assert_eq!(ids(&old("")), [1, 2, 3, 98, 99]);
+        // A map with no other fogs, and one with a fog that has only an ID.
+        assert_eq!(ids(&format!("{}
+{}", mine[0].block(1), mine[1].block(2))), [98, 99]);
+        assert_eq!(ids(&format!("<fog effect>
+id: 3
+</fog effect>
+{}
+{}", mine[0].block(4), mine[1].block(5))), [3, 98, 99]);
         // One that a tag is about, and those with a fog of the user's above.
         assert_eq!(ids(&old("\r\n<fog opacity 5: 100, 0>")), [1, 2, 3, 98, 5]);
         assert_eq!(ids(&old("\r\n<fog effect>\r\nid: 6\r\nname: \"Mist\"\r\n</fog effect>")), [1, 2, 3, 4, 5, 6]);

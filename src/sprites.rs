@@ -25,6 +25,10 @@ use crate::tileset::{is_star, placeable, Info, Tile, TILE};
 use std::collections::HashMap;
 
 const VERSION: i32 = 7;
+/// Counts the ways in which a save has put the fogs in a map's note, so that
+/// maps saved in an older one are saved again. The second one gives them the
+/// same IDs in every map.
+const FOGS: i32 = 2;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sprite {
@@ -115,6 +119,7 @@ pub fn signature(sprites: &[Sprite], tilesets: &HashMap<u32, Info>) -> String {
     };
     // A file of an older version is saved again.
     add(&VERSION.to_le_bytes());
+    add(&FOGS.to_le_bytes());
     let none = Info::default();
     let mut last = None;
     for (tileset, id) in ids {
