@@ -15,8 +15,6 @@ pub enum Command {
     Group,
     Ungroup,
     SelectAll,
-    /// Stops moving the reference images.
-    Done,
     Redo,
     Below,
     Above,
@@ -43,7 +41,7 @@ const fn info(command: Command, icon: Option<Icon>, name: &'static str, key: &'s
     Info { command, icon, name, key, about }
 }
 
-pub const COMMANDS: [Info; 17] = [
+pub const COMMANDS: [Info; 16] = [
     info(Command::Mode, Some(Icon::Mode), "Parallax Mode", "F8", "Put tiles anywhere on the map, off the grid, and have them block the player."),
     info(Command::Tool(Tool::Place), Some(Icon::Place), "Place", "P", "Puts the tiles selected in the palette anywhere on the map, as one object."),
     info(Command::Tool(Tool::Select), Some(Icon::Select), "Select", "S", "Click an object to select it and drag to move it.\nDrag from empty ground for a rectangle."),
@@ -52,7 +50,6 @@ pub const COMMANDS: [Info; 17] = [
     info(Command::Group, Some(Icon::Group), "Group", "Ctrl+G", "Joins the selected objects, so that they are selected and moved together."),
     info(Command::Ungroup, Some(Icon::Ungroup), "Ungroup", "Ctrl+Shift+G", "Makes the selected group separate objects again."),
     info(Command::SelectAll, None, "Select All", "Ctrl+A", ""),
-    info(Command::Done, Some(Icon::Done), "Done", "Esc", "Back to the tool from before."),
     info(Command::Redo, Some(Icon::Redo), "Redo", "Ctrl+Y", ""),
     info(Command::Below, Some(Icon::Below), "Show Layers Below the Player", "F2", ""),
     info(Command::Above, Some(Icon::Above), "Show Layers Above the Player", "F3", ""),
@@ -101,7 +98,6 @@ impl Command {
             Command::Group => mapper::group(true),
             Command::Ungroup => mapper::group(false),
             Command::SelectAll => mapper::select_all(),
-            Command::Done => mapper::stop_moving_references(),
             Command::Redo => mapper::undo(false),
             Command::Below => overlay::show(!overlay::shown().0, overlay::shown().1),
             Command::Above => overlay::show(overlay::shown().0, !overlay::shown().1),

@@ -115,7 +115,7 @@ A reference image shows over the map with every tool. Only the editor shows it. 
 2. The small arrow beside the picture button opens the panel for the images. It is laid out like the layers of an image editor. The list has the topmost image first and shows five, and more scroll. Click an image, and the rest of the panel works on that one.
 3. Choose a blend mode and drag the **Opacity** bar. The modes are Normal, Multiply, Screen and Overlay. Multiply hides the white paper of a drawing, and Screen a black background.
 4. Place the image with the buttons under the list. Six align it with an edge or the middle of the map. Each moves it in one direction only, and the map scrolls to show it. **Cover map** makes the image large enough for the whole map. It keeps its shape, so some of it can be outside. **Original size** puts it back at the top left corner at its own size.
-5. **Move or resize** closes the panel. Drag the image on the map to move it, or one of its corners to resize it, until you press Esc or click **Done** on the toolbar.
+5. **Move or resize** closes the panel. Drag the image on the map to move it, or one of its corners to resize it, until you press Esc or choose another tool.
 
 Once the map has an image, the picture button, or the R key, shows and hides the images. The red cross at the right end of the buttons, or the Del key, removes the selected one.
 

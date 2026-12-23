@@ -80,13 +80,9 @@ impl Strip {
             Strip::Mode => vec![Command::Mode],
             Strip::View => vec![Command::Below, Command::Above, Command::Blocked, Command::Reference, Command::ReferencePanel],
             Strip::Tools => {
-                let last = match s.tool {
-                    Tool::Reference => Command::Done,
-                    // One button groups or ungroups, whichever the selection
-                    // allows.
-                    _ if s.groups > 0 && !s.can_group() => Command::Ungroup,
-                    _ => Command::Group,
-                };
+                // One button groups or ungroups, whichever the selection
+                // allows.
+                let last = if s.groups > 0 && !s.can_group() { Command::Ungroup } else { Command::Group };
                 vec![Command::Tool(Tool::Place), Command::Tool(Tool::Select), Command::Tool(Tool::Lasso), Command::Snap, last]
             }
         }
@@ -415,7 +411,6 @@ mod tests {
         assert_eq!(last(Status { groups: 1, whole_group: true, ..selecting() }), Some(Command::Ungroup));
         // A group and another object can still become one group.
         assert_eq!(last(Status { groups: 1, selected: 3, ..selecting() }), Some(Command::Group));
-        assert_eq!(last(Status { tool: Tool::Reference, ..selecting() }), Some(Command::Done));
     }
 
     #[test]
