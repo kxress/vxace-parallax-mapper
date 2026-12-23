@@ -62,7 +62,7 @@ const NOTES: &[(Icon, &str)] = &[
     (Icon::Anchor, "The square of nine points chooses which point of an object goes at the mouse when you place it."),
     (Icon::Delete, "To leave tiles out of the selection, right-click or right-drag them in the palette. Do it again to put them back."),
     (Icon::Blocked, "Blocked cells become region 19, which stops the player. When a cell is free again, the region you painted there comes back."),
-    (Icon::Done, "The white tile after region 63 keeps objects from blocking the cell. Painting the gray tile or another region takes that back."),
+    (Icon::Done, "The tile with a ring after region 63 keeps objects from blocking the cell. Painting the gray tile or another region takes that back."),
 ];
 
 /// Draws `rows` with their left at `x`, from `y` down. Returns where they

@@ -293,18 +293,23 @@ pub fn show(lower: bool, upper: bool) {
     redraw();
 }
 
-/// How the region that keeps a cell open looks: white, with the ring that the
-/// tileset's passage settings have for what the player can walk on.
+/// How the region that keeps a cell open looks: half transparent with a white
+/// sign, like the editor's regions. The sign is the ring that the tileset's
+/// passage settings have for what the player can walk on. Its gray outline shows
+/// it on snow.
 pub fn open_image() -> &'static FogImage {
+    const GRAY: u32 = 0x7888a0;
     static IMAGE: OnceLock<FogImage> = OnceLock::new();
     IMAGE.get_or_init(|| {
         let mut pixels = Pixels::new(32, 32);
         for (i, pixel) in pixels.data.iter_mut().enumerate() {
             let (x, y) = ((i % 32) as f32 - 15.5, (i / 32) as f32 - 15.5);
-            let ring = (2.0 - (x.hypot(y) - 8.0).abs()).clamp(0.0, 1.0);
+            let from_ring = (x.hypot(y) - 6.5).abs();
+            let ring = |half: f32, alpha: f32| ((half + 0.5 - from_ring).clamp(0.0, 1.0) * alpha) as u8;
             let edge = x.abs().max(y.abs()) > 15.0;
-            let white = tint(0xffffff, if edge { 225 } else { 180 });
-            *pixel = crate::fog_image::over(white, tint(0x2f5f9e, (ring * 255.0) as u8));
+            let cell = if edge { tint(GRAY, 80) } else { tint(0xffffff, 110) };
+            let outline = crate::fog_image::over(cell, tint(GRAY, ring(2.2, 80.0)));
+            *pixel = crate::fog_image::over(outline, tint(0xffffff, ring(1.0, 240.0)));
         }
         FogImage::new(pixels)
     })
