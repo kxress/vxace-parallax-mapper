@@ -32,6 +32,7 @@ mod reference_panel;
 mod references;
 mod regions;
 mod ruby;
+mod shift;
 mod sprites;
 mod sys;
 mod tileset;

@@ -10,6 +10,7 @@
 
 use crate::references::Reference;
 use crate::regions::{Marks, BLOCK};
+use crate::shift::By;
 use crate::sprites::Sprite;
 
 /// How many changes undo keeps per map, and how many numbers of the map's
@@ -28,6 +29,10 @@ pub enum Change {
     /// An event as Ruby's Marshal in hex, or None when there was none with
     /// this ID.
     Event { id: i32, data: Option<String> },
+    /// The whole map moved, see shift.rs. Moving it by `by` takes it back.
+    /// `placed` has the sprites and the reference images, or None in a map that
+    /// does not use the mapper, where they stay as they are.
+    Shift { by: By, placed: Option<(Vec<Sprite>, Vec<Reference>)> },
     /// Where the player starts, or for `who` 1 to 3 the boat, the ship and the
     /// airship: a map, x and y.
     Start { who: i32, place: [i32; 3] },
@@ -39,7 +44,7 @@ impl Change {
     }
 
     fn is_editors(&self) -> bool {
-        matches!(self, Change::Tiles(_) | Change::Event { .. } | Change::Start { .. })
+        matches!(self, Change::Tiles(_) | Change::Event { .. } | Change::Start { .. } | Change::Shift { .. })
     }
 }
 
@@ -106,8 +111,14 @@ impl History {
     /// undo, such as its size.
     pub fn forget_editors(&mut self) {
         self.stroke = None;
-        self.undo.retain(|c| !c.is_editors());
-        self.redo.retain(|c| !c.is_editors());
+        for list in [&mut self.undo, &mut self.redo] {
+            // What is on the other side of a shift is from before the sprites
+            // moved, and nothing could move them back.
+            if let Some(shift) = list.iter().rposition(|c| matches!(c, Change::Shift { .. })) {
+                list.drain(..=shift);
+            }
+            list.retain(|c| !c.is_editors());
+        }
     }
 }
 
@@ -227,6 +238,17 @@ mod tests {
     /// The changes to undo from here, the last one first.
     fn undoes(h: &mut History) -> Vec<i32> {
         std::iter::from_fn(|| h.take(true)).map(|c| if let Change::Start { who, .. } = c { who } else { -1 }).collect()
+    }
+
+    #[test]
+    fn nothing_from_before_a_shift_stays_without_it() {
+        let mut h = History::default();
+        h.record(Change::Objects(Vec::new()));
+        h.record(Change::Shift { by: (1, 0), placed: None });
+        h.record(Change::Objects(Vec::new()));
+        h.record(start(1));
+        h.forget_editors();
+        assert_eq!(undoes(&mut h), [-1]);
     }
 
     #[test]

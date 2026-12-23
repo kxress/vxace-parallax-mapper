@@ -45,6 +45,7 @@ use crate::palette;
 use crate::references::{self, Align, Blend, Hold, Reference, References};
 use crate::regions::{self, Cell, Marks};
 use crate::passage::{self, Table};
+use crate::shift::{self, By};
 use crate::sprites::{self, draw_order, MapSprites, Sprite};
 use crate::sys::*;
 use crate::tileset::{Info, Tile, Tilesets, TILE};
@@ -92,17 +93,15 @@ const WM_LAYOUT: u32 = WM_APP + 0x2b1;
 /// Asks it to turn the parallax mode on, which can ask the user something.
 /// That cannot happen while a hook handles the key for it.
 const WM_ENTER_MODE: u32 = WM_APP + 0x2b2;
-/// The editor's commands: Edit > Undo and Delete, Mode > Map, and the range
-/// of the Mode and Draw menus.
+/// The editor's commands: Edit > Undo and Delete, Mode > Map, Shift Map, and
+/// the range of the Mode and Draw menus.
 const EDITOR_UNDO: usize = 57643;
 const EDITOR_DELETE: usize = 57632;
 const EDITOR_MAP_MODE: usize = 6012;
+const EDITOR_SHIFT_MAP: usize = 6107;
 const EDITOR_MODES: core::ops::RangeInclusive<usize> = 6012..=6025;
 /// The last Ruby code that the editor runs to close a project.
 const CLOSE_PROJECT: &[u8] = b"$data_maps = {}";
-/// The start of the Ruby code that the editor's Shift Map runs for the start
-/// positions. The map's tiles and events move too, without undo.
-const SHIFT_MAP: &[u8] = b"@a = position_base(0);if @a.start_map_id == ";
 /// In the code the editor runs to delete a map. It also drops maps from
 /// memory, which is only the part before this.
 const DELETE_MAP: &[u8] = b"$data_mapinfos.delete(";
@@ -866,6 +865,11 @@ fn on_command(id: usize) -> bool {
         undo(true);
         return true;
     }
+    if id == EDITOR_SHIFT_MAP {
+        // The last stroke has to be found before the tiles move.
+        with(|m| m.settle());
+        return false;
+    }
     if EDITOR_MODES.contains(&id) {
         // The user wants one of the editor's own modes or tools. In a map
         // that does not use the mapper, that counts for the next one that
@@ -1063,7 +1067,12 @@ pub fn after_eval(code: &[u8]) {
             VIEW.store(0, Relaxed);
             crate::toolbar::update();
         }
-        _ if code.starts_with(SHIFT_MAP) => with(|m| m.history().forget_editors()),
+        _ if code.starts_with(b"for event in ") => {
+            if let Some((id, by)) = core::str::from_utf8(code).ok().and_then(shift::parse) {
+                with(|m| m.on_shift(id, by));
+                crate::toolbar::update();
+            }
+        }
         _ if code.starts_with(b"$data_maps.delete(") && code.windows(DELETE_MAP.len()).any(|c| c == DELETE_MAP) => {
             // The next new map can get its ID.
             let id = String::from_utf8_lossy(&code[18..]).split(')').next().and_then(|id| id.parse().ok()).unwrap_or(0);
@@ -1963,6 +1972,25 @@ impl Mapper {
                 };
                 Some((Change::Event { id: event, data: old }, format!("{did} event {name}")))
             }
+            Change::Shift { by, mut placed } => {
+                let size = ((self.map_size.0 / T) as usize, (self.map_size.1 / T) as usize);
+                if let Err(e) = run_ruby(&shift::code(id, size, by)) {
+                    crate::log!("map {id}: could not shift back: {e}");
+                    self.history().forget_editors();
+                    return None;
+                }
+                crate::ruby::with_map_table(id, |table, size| shift::table(table, size, by));
+                if let Some((sprites, list)) = &mut placed {
+                    self.selected.clear();
+                    self.hovered = None;
+                    std::mem::swap(&mut self.map().sprites, sprites);
+                    self.references().swap(list);
+                    self.shift_marks(by);
+                    self.save_references();
+                }
+                self.show_editors_change();
+                Some((Change::Shift { by: (-by.0, -by.1), placed }, "shifted the map".into()))
+            }
             Change::Start { who, place } => {
                 let [map, x, y] = place;
                 let code = format!("begin; s = position_base({who}); o = [s.start_map_id, s.start_x, s.start_y]; s.start_map_id, s.start_x, s.start_y = {map}, {x}, {y}; o.join(','); rescue Exception => e; '!' + e.message.to_s; end");
@@ -1976,6 +2004,37 @@ impl Mapper {
                 Some((Change::Start { who, place: old }, format!("moved the {what}'s start")))
             }
         }
+    }
+
+    /// The editor moves map `id` by `by` cells with its tiles, events and start
+    /// positions. What the mapper has on it goes along.
+    fn on_shift(&mut self, id: i32, by: By) {
+        if id != self.map_id || by == (0, 0) {
+            return;
+        }
+        crate::log!("map {id}: shifted by {by:?}");
+        self.drag = None;
+        self.nudging = false;
+        self.note = None;
+        let placed = TAGGED.load(Relaxed).then(|| {
+            let before = (self.map().sprites.clone(), self.references().list.clone());
+            let size = self.map_size;
+            shift::sprites(&mut self.map().sprites, size, by);
+            shift::references(&mut self.references().list, size, by);
+            self.shift_marks(by);
+            before
+        });
+        self.record(Change::Shift { by: (-by.0, -by.1), placed });
+        self.save_references();
+        overlay::redraw();
+    }
+
+    /// Moves the cells that the mapper blocked, and has the map saved again.
+    fn shift_marks(&mut self, by: By) {
+        let size = ((self.map_size.0 / T) as usize, (self.map_size.1 / T) as usize);
+        let map = self.map();
+        map.marks = shift::marks(&map.marks, size, by);
+        map.dirty = true;
     }
 
     /// Shows the map's tiles and events as they are now, and has the editor
